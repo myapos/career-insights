@@ -76,6 +76,12 @@ Execution progress is maintained separately in [STATUS.md](STATUS.md). The roadm
 - Keep psycopg and explicit SQL for analytics queries, including salary statistics and skill evidence. After splitting the read model, evaluate SQLAlchemy ORM when candidate profiles, saved skills, or preferences introduce related records that would benefit from ORM mapping. Evaluate SQLAlchemy Core if composing optional filters becomes difficult to maintain.
 - Preserve API and CLI contracts, source provenance, filters, and aggregate counts. Keep existing backend tests and their assertions as code moves. Run the full suite against disposable PostgreSQL with the restricted application role, including API contracts, pagination, and aggregate-to-drill-down checks.
 
+### Pending backend file and module refactors
+
+Track the larger modules separately in [the backend refactor backlog](BACKEND_REFACTORING.md).
+The list is ordered to preserve current behavior and refactor boundaries before
+adding new features.
+
 ## Phase 5 — Candidate profile and matching
 
 **Outcomes**

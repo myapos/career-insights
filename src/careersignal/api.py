@@ -73,9 +73,17 @@ from careersignal.candidate_profile_repository import (
     save_profile,
 )
 from careersignal.candidate_skill_catalog import CANDIDATE_SKILL_CATALOG
+from careersignal.company_research_api import create_company_research_router
+from careersignal.company_research_generation import (
+    configured_company_research_generation,
+)
+from careersignal.company_research_providers import (
+    configured_company_research_service,
+)
 from careersignal.cv_import import preview_cv
 from careersignal.cv_worker import MAX_FILE
 from careersignal.data_quality import quality_report
+from careersignal.job_repository import get_canonical_job
 from careersignal.llm_gateway import (
     CloudflareSettings,
     GenerationUnavailable,
@@ -100,6 +108,8 @@ from careersignal.read_models import (
     market_skill_relationships,
 )
 from careersignal.refresh import RefreshCoordinator, RefreshRun
+
+company_research_http_client = httpx.Client()
 
 
 async def scheduled_refresh(
@@ -140,6 +150,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 await scheduler
         if coordinator:
             await asyncio.to_thread(coordinator.close)
+        company_research_http_client.close()
 
 
 app = FastAPI(title="CareerSignal", lifespan=lifespan)
@@ -161,6 +172,14 @@ app.add_middleware(
     max_age=43_200,
     same_site="lax",
     https_only=cookie_secure == "true",
+)
+
+company_research_service = configured_company_research_service(
+    client=company_research_http_client,
+    generation=configured_company_research_generation(
+        environ=os.environ,
+        client=company_research_http_client,
+    ),
 )
 
 
@@ -247,6 +266,18 @@ def configured_google_auth() -> GoogleAuthSettings | None:
         return google_auth_settings()
     except AuthConfigurationError as error:
         raise HTTPException(503, str(error)) from error
+
+
+app.include_router(
+    create_company_research_router(
+        service_getter=lambda: company_research_service,
+        read_database=read_database,
+        authenticated_read_database=authenticated_read_database,
+        configured_google_auth_getter=configured_google_auth,
+        job_lookup_getter=lambda: get_canonical_job,
+        profile_lookup_getter=lambda: get_profile,
+    )
+)
 
 
 def disable_response_cache(response: Response) -> None:
@@ -477,6 +508,9 @@ def logout(
 ) -> None:
     """End the local browser session after CSRF validation."""
     require_csrf(request, x_csrf_token)
+    scope = request.session.get("company_research_scope")
+    if isinstance(scope, str):
+        company_research_service.clear_scope(scope)
     request.session.clear()
     response.status_code = 204
     disable_response_cache(response)

@@ -38,6 +38,21 @@ export function putJsonWithCsrf<T>(
   })
 }
 
+export function postJsonWithCsrf<T>(
+  path: string,
+  data: unknown,
+  csrfToken: string,
+): Promise<T> {
+  return request<T>(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify(data),
+  })
+}
+
 export function deleteWithCsrf(path: string, csrfToken: string): Promise<void> {
   return request<void>(path, {
     method: 'DELETE',

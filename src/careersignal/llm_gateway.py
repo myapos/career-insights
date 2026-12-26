@@ -726,19 +726,65 @@ def generate(
     settings: OpenRouterSettings,
     messages: list[dict[str, str]],
     *,
-    data_class: Literal["job_search", "personal"],
+    data_class: Literal["job_search", "company_research", "personal"],
     client: httpx.Client,
+    cloudflare_settings: CloudflareSettings | None = None,
+    cloud_approved: bool = False,
 ) -> GenerationResult:
     """Generate text after verifying policy, model capabilities, and price.
 
     The caller owns consent and message construction. No prompts, keys, or
     provider response bodies are included in errors or logs.
     """
-    if not settings.cloud_enabled or (
+    if (data_class == "company_research" and not cloud_approved) or (
         data_class == "personal" and not settings.personal_data_allowed
     ):
         raise GenerationUnavailable("Cloud generation is not enabled")
-    if not settings.api_key or not settings.model.endswith(":free"):
+    if data_class == "job_search" and not settings.cloud_enabled:
+        raise GenerationUnavailable("Cloud generation is not enabled")
+    openrouter_available = settings.cloud_enabled and bool(settings.api_key)
+    if not openrouter_available and not (
+        cloud_approved
+        and cloudflare_settings is not None
+        and cloudflare_settings.enabled
+    ):
+        raise GenerationUnavailable("Cloud generation is not configured")
+
+    def generate_openrouter() -> GenerationResult:
+        automatic = settings.model in ("", "openrouter/free")
+        if not settings.api_key or (
+            not automatic and not settings.model.endswith(":free")
+        ):
+            raise GenerationUnavailable(
+                "A free model and API key are required"
+            )
+        return _generate_openrouter(settings, messages, client=client)
+
+    if (
+        cloud_approved
+        and cloudflare_settings is not None
+        and cloudflare_settings.enabled
+    ):
+        try:
+            return _generate_cloudflare(
+                cloudflare_settings, messages, client=client
+            )
+        except GenerationUnavailable as error:
+            if error.reason != "rate_limit" or not openrouter_available:
+                raise
+    return generate_openrouter()
+
+
+def _generate_openrouter(
+    settings: OpenRouterSettings,
+    messages: list[dict[str, str]],
+    *,
+    client: httpx.Client,
+) -> GenerationResult:
+    automatic = settings.model in ("", "openrouter/free")
+    if not settings.api_key or (
+        not automatic and not settings.model.endswith(":free")
+    ):
         raise GenerationUnavailable("A free model and API key are required")
     try:
         catalog = client.get("https://openrouter.ai/api/v1/models", timeout=10)
@@ -747,16 +793,22 @@ def generate(
         entries = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(entries, list):
             raise GenerationUnavailable("Model catalog is unavailable")
-        model = next(
-            (
-                item
-                for item in entries
-                if isinstance(item, dict) and item.get("id") == settings.model
-            ),
-            None,
-        )
-        pricing = model.get("pricing") if isinstance(model, dict) else None
-        if not _free_text_pricing(pricing):
+        eligible_models = {
+            item["id"]
+            for item in entries
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and item["id"].endswith(":free")
+            and _free_text_pricing(item.get("pricing"))
+        }
+        if not eligible_models:
+            if not automatic:
+                raise GenerationUnavailable(
+                    "Configured model is not verified free"
+                )
+            raise GenerationUnavailable("No eligible free model is available")
+        requested_model = "openrouter/free" if automatic else settings.model
+        if not automatic and requested_model not in eligible_models:
             raise GenerationUnavailable(
                 "Configured model is not verified free"
             )
@@ -764,7 +816,7 @@ def generate(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {settings.api_key}"},
             json={
-                "model": settings.model,
+                "model": requested_model,
                 "messages": messages,
                 "max_tokens": 800,
                 "provider": {
@@ -785,7 +837,11 @@ def generate(
         if not isinstance(content, str) or not content.strip():
             raise GenerationUnavailable("Model returned an invalid response")
         raw_model = body.get("model")
-        if raw_model != settings.model:
+        if not isinstance(raw_model, str) or (
+            raw_model not in eligible_models
+            if automatic
+            else raw_model != requested_model
+        ):
             raise GenerationUnavailable("Model returned an unexpected model")
         safe_usage = (
             {
@@ -799,8 +855,92 @@ def generate(
             if isinstance(usage, dict)
             else {}
         )
-        return GenerationResult(
-            content, "openrouter", settings.model, safe_usage
-        )
+        return GenerationResult(content, "openrouter", raw_model, safe_usage)
     except (httpx.HTTPError, ValueError, TypeError) as error:
         raise GenerationUnavailable("Model provider is unavailable") from error
+
+
+def _generate_cloudflare(
+    settings: CloudflareSettings,
+    messages: list[dict[str, str]],
+    *,
+    client: httpx.Client,
+) -> GenerationResult:
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{settings.account_id}/ai/v1/chat/completions"
+    )
+    try:
+        response = client.post(
+            url,
+            headers={"Authorization": f"Bearer {settings.api_token}"},
+            json={
+                "model": CLOUDFLARE_MODEL,
+                "messages": messages,
+                "max_tokens": 800,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        body: Any = response.json()
+        choices = body.get("choices") if isinstance(body, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if (
+            not isinstance(body, dict)
+            or body.get("model") != CLOUDFLARE_MODEL
+            or not isinstance(content, str)
+            or not content.strip()
+            or (isinstance(message, dict) and message.get("refusal"))
+        ):
+            raise GenerationUnavailable(
+                "Cloudflare Workers AI returned an invalid answer"
+            )
+        usage = body.get("usage", {})
+        safe_usage = (
+            {
+                key: value
+                for key, value in usage.items()
+                if key
+                in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                and isinstance(value, int)
+                and not isinstance(value, bool)
+            }
+            if isinstance(usage, dict)
+            else {}
+        )
+        return GenerationResult(
+            content,
+            "cloudflare_workers_ai",
+            CLOUDFLARE_MODEL,
+            safe_usage,
+        )
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == 429:
+            raise GenerationUnavailable(
+                "Cloudflare Workers AI free quota or request rate limit "
+                "reached; wait and retry",
+                provider="cloudflare_workers_ai",
+                reason="rate_limit",
+            ) from error
+        if error.response.status_code in (401, 403):
+            raise GenerationUnavailable(
+                "Cloudflare Workers AI rejected the API token or permissions",
+                provider="cloudflare_workers_ai",
+            ) from error
+        raise GenerationUnavailable(
+            "Cloudflare Workers AI is unavailable; try again later",
+            provider="cloudflare_workers_ai",
+        ) from error
+    except httpx.HTTPError as error:
+        raise GenerationUnavailable(
+            "Cloudflare Workers AI is unavailable; try again later",
+            provider="cloudflare_workers_ai",
+        ) from error
+    except (ValueError, TypeError) as error:
+        raise GenerationUnavailable(
+            "Cloudflare Workers AI returned an invalid response",
+            provider="cloudflare_workers_ai",
+        ) from error

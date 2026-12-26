@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { ApiError, postJson } from '@/api/client'
 
 export interface AssistantJob {
@@ -51,53 +51,20 @@ export function useJobAssistant() {
   const error = ref('')
   const retryAvailable = ref(false)
   const turns = ref<AssistantTurn[]>([])
-  let historyIndex: number | null = null
-  let historyDraft = ''
+  const selectedJob = ref<string>()
+  let detailsTrigger: HTMLElement | null = null
 
-  function navigateHistory(direction: 'previous' | 'next'): boolean {
-    if (busy.value || !turns.value.length) return false
-    if (direction === 'previous') {
-      if (historyIndex === 0) return false
-      if (historyIndex === null) {
-        historyDraft = question.value
-        historyIndex = turns.value.length
-      }
-      historyIndex -= 1
-      question.value = turns.value[historyIndex].question
-      return true
-    }
-    if (historyIndex === null) return false
-    historyIndex += 1
-    if (historyIndex === turns.value.length) {
-      historyIndex = null
-      question.value = historyDraft
-      historyDraft = ''
-    } else {
-      question.value = turns.value[historyIndex].question
-    }
-    return true
+  function openDetails(id: string, event: MouseEvent) {
+    detailsTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+    selectedJob.value = id
   }
 
-  function onHistoryKeydown(event: KeyboardEvent) {
-    const field = event.currentTarget
-    if (
-      !(field instanceof HTMLTextAreaElement) || event.isComposing ||
-      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-      field.selectionStart !== field.selectionEnd
-    ) return
-    if (
-      event.key === 'ArrowUp' &&
-      !field.value.slice(0, field.selectionStart).includes('\n') &&
-      navigateHistory('previous')
-    ) {
-      event.preventDefault()
-    } else if (
-      event.key === 'ArrowDown' &&
-      !field.value.slice(field.selectionEnd).includes('\n') &&
-      navigateHistory('next')
-    ) {
-      event.preventDefault()
-    }
+  async function closeDetails() {
+    const trigger = detailsTrigger
+    detailsTrigger = null
+    selectedJob.value = undefined
+    await nextTick()
+    if (trigger?.isConnected) trigger.focus()
   }
 
   async function search() {
@@ -125,8 +92,6 @@ export function useJobAssistant() {
       }, { 'Idempotency-Key': crypto.randomUUID() })
       turns.value.push({ question: text, result })
       question.value = ''
-      historyIndex = null
-      historyDraft = ''
     } catch (reason) {
       error.value = reason instanceof Error ? reason.message : 'Search failed. Please try again.'
       retryAvailable.value = reason instanceof TypeError ||
@@ -144,8 +109,6 @@ export function useJobAssistant() {
     question.value = ''
     error.value = ''
     retryAvailable.value = false
-    historyIndex = null
-    historyDraft = ''
   }
 
   return {
@@ -156,8 +119,9 @@ export function useJobAssistant() {
     error,
     retryAvailable,
     turns,
-    navigateHistory,
-    onHistoryKeydown,
+    selectedJob,
+    openDetails,
+    closeDetails,
     search,
     clear,
   }

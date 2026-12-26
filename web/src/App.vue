@@ -15,13 +15,15 @@ import MyAccount from '@/features/candidate/MyAccount.vue'
 import CandidateProfile from '@/features/candidate/CandidateProfile.vue'
 import CompanyWatchlist from '@/features/watchlist/CompanyWatchlist.vue'
 import JobAssistant from '@/features/assistant/JobAssistant.vue'
+import CompanyResearch from '@/features/company-research/CompanyResearch.vue'
 
 const {
   summary, providers, marketError, loadMarket, refreshRevision,
-  refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, title,
+  refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, isCompanyResearch, title,
 } = useDashboard(window.location.pathname)
-const isJobSearch = !isMarket && !isWatchlist && !isCandidate && !isAccount
+const isJobSearch = !isMarket && !isWatchlist && !isCandidate && !isAccount && !isCompanyResearch
 document.title = title
+const companyResearchJobId = window.location.pathname.split('/').filter(Boolean).at(-1) ?? ''
 const { theme, toggle } = useTheme()
 
 function reloadAfterSignOut() {
@@ -47,7 +49,7 @@ function reloadAfterSignOut() {
   </header>
 
   <main class="frame">
-    <div class="page-heading">
+    <div v-if="!isCompanyResearch" class="page-heading">
       <h1>{{ isAccount ? 'Settings' : isCandidate ? 'Candidate profile' : isWatchlist ? 'Company watchlist' : isMarket ? 'Market intelligence' : 'Job market' }}</h1>
       <RefreshControls v-if="isMarket" :providers="providers" @finished="refreshDashboard" />
     </div>
@@ -99,6 +101,7 @@ function reloadAfterSignOut() {
       </section>
     </div>
     <CandidateProfile v-else-if="isCandidate" @signed-out="reloadAfterSignOut" />
+    <CompanyResearch v-else-if="isCompanyResearch" :job-id="companyResearchJobId" />
     <JobBrowser
       v-else
       :providers="providers"
@@ -107,7 +110,7 @@ function reloadAfterSignOut() {
       :refresh-revision="refreshRevision"
     />
   </main>
-  <JobAssistant />
+  <JobAssistant :providers="providers" />
 </template>
 
 <style scoped>

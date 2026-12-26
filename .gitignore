@@ -12,3 +12,8 @@ web/node_modules/
 web/dist/
 
 web/.vite/
+
+/.local/company-research-benchmark/
+/benchmarks/*
+!/benchmarks/companies.json
+!/benchmarks/validate_providers.py

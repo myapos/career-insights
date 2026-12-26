@@ -12,6 +12,10 @@ Python 3.12, and Node.js 22.12 or newer. For a new database, complete the
 and application-role provisioning. Existing installations must keep using
 their original Compose project and database credentials.
 
+Third-party credentials are optional. To enable Jooble, the cloud assistant,
+Google sign-in, or the company-research benchmark, follow the
+[API and provider setup guide](docs/api-setup.md).
+
 Install the Python and web dependencies once, or after their lockfiles change:
 
 ```sh
@@ -274,6 +278,9 @@ With provider credentials configured, run
 The `--live` flag explicitly approves sending only those synthetic cases to the
 configured cloud provider. The report compares each supported filter field
 exactly; free-model results can vary between runs.
+The project owner also confirmed manually testing the Job assistant on
+2026-12-26; no repeatable test protocol or outcome report was recorded. See the
+[evaluation notes](docs/EVALUATION.md#phase-6-job-assistant-manual-check).
 
 When Cloudflare Workers AI is configured, it is the preferred provider for
 assistant searches. Configure `CLOUDFLARE_ACCOUNT_ID`,

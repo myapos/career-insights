@@ -4,6 +4,30 @@ import { describe, expect, it } from 'vitest'
 import IconButton from '@/shared/IconButton.vue'
 
 describe('icon button tooltip', () => {
+  it('should render a borderless icon link when href is provided', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp({
+      render: () => h(IconButton, {
+        icon: () => h('svg'),
+        label: 'Research company',
+        href: '/company-research/job-1',
+        plain: true,
+      }),
+    })
+    app.mount(host)
+
+    try {
+      const link = host.querySelector('a')!
+      expect(link.getAttribute('href')).toBe('/company-research/job-1')
+      expect(link.getAttribute('aria-label')).toBe('Research company')
+      expect(link.classList.contains('plain')).toBe(true)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
   it('should open on tap and close on another tap or an outside press', async () => {
     const host = document.createElement('div')
     document.body.append(host)

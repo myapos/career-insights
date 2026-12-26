@@ -153,7 +153,7 @@ describe('job assistant panel', () => {
     }
   })
 
-  it('should disclose cloud use and show attributed links from search results', async () => {
+  it('should disclose cloud use and show attributed search results', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
       filters: { query: '', title_terms: ['python developer', 'software engineer'], skill: 'Python', location: '', role_family: '', eligibility: 'Greece', work_policy: 'remote', unsupported: [] },
       role_matching: { candidate_count: 2, selected_titles: ['senior fullstack engineer'], models: [{ provider: 'openrouter', model: 'example:free', fallback_reason: null, cached: true }] },
@@ -196,7 +196,8 @@ describe('job assistant panel', () => {
       expect(post.mock.calls[0][1]).toMatchObject({
         cloud_approved: true,
       })
-      expect(host.querySelector('a')?.getAttribute('href')).toBe('https://example.test/jobs/1')
+      expect(host.querySelector<HTMLButtonElement>('.result-link')?.textContent).toBe('Engineer at Example')
+      expect(host.querySelector('.result-link')?.getAttribute('aria-haspopup')).toBe('dialog')
       expect(host.textContent).toContain('Example Feed')
       expect(host.textContent).toContain('applicant eligibility: Greece')
       expect(host.textContent).toContain('AI-selected titles: 1 of 2 considered')
@@ -220,6 +221,90 @@ describe('job assistant panel', () => {
     } finally {
       app.unmount()
       host.remove()
+    }
+  })
+
+  it('should open shared job details from results and restore focus after closing', async () => {
+    const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
+    const close = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true, value() { this.setAttribute('open', '') },
+    })
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true, value() { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) },
+    })
+    vi.spyOn(api, 'postJson').mockResolvedValue({
+      filters: { query: '', title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      role_matching: null,
+      jobs: [
+        { id: 'job-1', title: 'Engineer', company: 'Example', location_text: null,
+          work_policy: 'remote', observed_at: null, display_provider_id: 'feed',
+          display_source_url: 'https://example.test/jobs/1', stale: false },
+        { id: 'job-2', title: 'Designer', company: 'Other', location_text: null,
+          work_policy: null, observed_at: null, display_provider_id: 'feed',
+          display_source_url: '', stale: false },
+      ],
+      total: 2, provider: 'openrouter', model: 'example:free',
+    })
+    const get = vi.spyOn(api, 'get')
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValue({
+        job: { id: 'job-2', title: 'Designer', company: 'Other' },
+        current_display: { eligibility_text: 'Canada', display_provider_id: 'feed' },
+        sources: [{ id: 'source-1', provider_id: 'feed', external_id: '1',
+          source_url: 'https://example.test/jobs/2', observed_at: '2026-01-01' }],
+      })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(JobAssistant, { providers: [{
+      provider: 'feed', attribution: 'Example Feed', provider_url: 'https://example.test',
+      status: 'healthy', current_observations: 2, last_success_at: null, retry_at: null, reason: null,
+    }] })
+    app.mount(host)
+    try {
+      host.querySelector<HTMLButtonElement>('[aria-label="Open job search assistant"]')!.click()
+      await nextTick()
+      const question = host.querySelector<HTMLTextAreaElement>('textarea')!
+      question.value = 'Design jobs'
+      question.dispatchEvent(new Event('input'))
+      host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Search jobs"]')!.click()
+      await vi.waitFor(() => expect(host.querySelectorAll('.result-link')).toHaveLength(2))
+
+      const result = host.querySelectorAll<HTMLButtonElement>('.result-link')[1]
+      result.focus()
+      result.click()
+      await vi.waitFor(() => expect(host.querySelector('[role=alert]')?.textContent).toContain('Source evidence could not be loaded'))
+      expect(get).toHaveBeenCalledWith('/jobs/job-2')
+      host.querySelector<HTMLButtonElement>('[aria-label="Retry job details"]')!.click()
+      await vi.waitFor(() => expect(host.querySelector('dialog')?.textContent).toContain('Designer · Other'))
+      const dialog = host.querySelector<HTMLDialogElement>('dialog')!
+      expect(dialog.textContent).toContain('Eligible locations: Canada')
+      expect(dialog.querySelector<HTMLAnchorElement>('.research-link')?.getAttribute('href')).toBe('/company-research/job-2')
+      expect(dialog.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe('https://example.test/jobs/2')
+      expect(dialog.textContent).toContain('View on Example Feed')
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click()
+      await nextTick()
+      await nextTick()
+      expect(host.querySelector('dialog')).toBeNull()
+      expect(document.activeElement).toBe(result)
+      expect(host.textContent).toContain('2 matching stored listings')
+
+      get.mockResolvedValueOnce({
+        job: { id: 'job-1', title: 'Engineer', company: 'Example' },
+        current_display: null, sources: [],
+      })
+      host.querySelectorAll<HTMLButtonElement>('.result-link')[0].click()
+      await vi.waitFor(() => expect(host.querySelector('dialog')?.textContent).toContain('Engineer · Example'))
+      expect(get).toHaveBeenLastCalledWith('/jobs/job-1')
+    } finally {
+      app.unmount()
+      host.remove()
+      if (showModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', showModal)
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+      if (close) Object.defineProperty(HTMLDialogElement.prototype, 'close', close)
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
     }
   })
 

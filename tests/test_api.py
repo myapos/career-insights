@@ -21,7 +21,15 @@ from careersignal.candidate_profile_repository import (
     get_profile,
     save_profile,
 )
+from careersignal.company_research import (
+    CompanyResearchService,
+    DraftPreview,
+    GeneratedAnswer,
+    RetrievedEvidence,
+    SearchSource,
+)
 from careersignal.cv_worker import MAX_FILE
+from careersignal.job_repository import CanonicalJob
 
 
 def _odt_document() -> bytes:
@@ -630,6 +638,310 @@ def test_candidate_profile_is_owned_and_csrf_protected(
         app.dependency_overrides.pop(api.write_database, None)
         app.dependency_overrides.pop(api.authenticated_read_database, None)
         app.dependency_overrides.pop(api.authenticated_write_database, None)
+
+
+class ApiFakeSearch:
+    def discover(self, query: str) -> list[SearchSource]:
+        del query
+        return [
+            SearchSource(
+                source_id="api-source-1",
+                title="Fictional API Source",
+                url="https://example.test/api-source",
+                provider="fictional",
+                snippet="A permitted fictional source.",
+            )
+        ]
+
+
+class ApiFakeRetriever:
+    def retrieve(self, source: SearchSource) -> RetrievedEvidence:
+        return RetrievedEvidence(
+            source_id=source.source_id,
+            title=source.title,
+            url=source.url,
+            provider=source.provider,
+            retrieved_at="2026-12-26",
+            excerpt="The fictional company builds reporting tools.",
+        )
+
+
+class ApiFakeGeneration:
+    def answer(
+        self,
+        question: str,
+        evidence: tuple[RetrievedEvidence, ...],
+        *,
+        cloud_approved: bool,
+    ) -> GeneratedAnswer:
+        assert cloud_approved
+        return GeneratedAnswer(
+            text=f"API-grounded: {question} ({len(evidence)} sources)",
+            provider="fictional",
+            model="fixture",
+        )
+
+    def draft(
+        self,
+        job_title: str,
+        company: str,
+        evidence: tuple[RetrievedEvidence, ...],
+        profile: dict[str, object],
+        *,
+        instruction: str | None = None,
+        current_text: str | None = None,
+    ) -> DraftPreview:
+        del evidence
+        del profile
+        text = f"Dear {company}, I am interested in {job_title}."
+        if instruction and current_text:
+            text = f"{current_text} Revised {instruction}."
+        return DraftPreview(
+            text=text,
+            provider="fictional",
+            model="fixture",
+            source_ids=("api-source-1",),
+            profile_fields=("skills",),
+        )
+
+
+def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Protect research state actions and keep draft consent separate."""
+    _configure_google_auth(monkeypatch)
+    monkeypatch.setenv(
+        "CAREERSIGNAL_GOOGLE_REDIRECT_URI",
+        "http://127.0.0.1:8000/api/v1/auth/google/callback",
+    )
+    monkeypatch.setenv("CAREERSIGNAL_WEB_ORIGIN", "http://127.0.0.1:5173")
+    monkeypatch.setenv("CAREERSIGNAL_SESSION_COOKIE_SECURE", "false")
+
+    userinfo: dict[str, object] = {
+        "sub": "company-research-subject",
+        "email": "candidate@example.test",
+        "email_verified": True,
+    }
+    monkeypatch.setattr(
+        api,
+        "google_oauth",
+        lambda _settings: FakeGoogleOAuth(FakeGoogleClient(userinfo)),
+    )
+    monkeypatch.setattr(
+        api,
+        "create_or_get_account",
+        lambda _database, _subject: UUID(
+            "00000000-0000-4000-8000-000000000099"
+        ),
+    )
+    job_id = UUID("00000000-0000-4000-8000-000000000098")
+    monkeypatch.setattr(
+        api,
+        "get_canonical_job",
+        lambda _database, _job_id: CanonicalJob(
+            id=job_id,
+            title="Python Engineer",
+            company="Fictional Labs",
+        ),
+    )
+    monkeypatch.setattr(
+        api,
+        "company_research_service",
+        CompanyResearchService(
+            search=ApiFakeSearch(),
+            retriever=ApiFakeRetriever(),
+            generation=ApiFakeGeneration(),
+        ),
+    )
+    app.dependency_overrides[api.read_database] = lambda: object()
+    app.dependency_overrides[api.write_database] = lambda: object()
+    app.dependency_overrides[api.authenticated_read_database] = (
+        lambda: object()
+    )
+    monkeypatch.setattr(
+        api,
+        "get_profile",
+        lambda _database, _account_id: {
+            "skills": ["Python"],
+            "experience": "Built reporting tools",
+            "experience_years": 5,
+            "seniority": "mid",
+            "domain": "Data",
+            "goals": "Build reliable products",
+            "location": "Greece",
+            "work_policy": "remote",
+            "employment_type": "full_time",
+        },
+    )
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:5173") as client:
+            signed_out = client.post(
+                "/api/v1/company-research/runs",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={"job_id": str(job_id)},
+            )
+            assert signed_out.status_code == 403
+
+            wrong_origin = client.get(
+                "/api/v1/auth/google/callback", follow_redirects=False
+            )
+            assert wrong_origin.status_code == 303
+            session = client.get("/api/v1/auth/session").json()
+            csrf_token = session["csrf_token"]
+
+            missing = client.post(
+                "/api/v1/company-research/runs",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={"job_id": str(job_id)},
+            )
+            assert missing.status_code == 403
+
+            wrong_csrf = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": "wrong",
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert wrong_csrf.status_code == 403
+
+            wrong_ui_origin = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "https://example.test",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert wrong_ui_origin.status_code == 403
+
+            created = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert created.status_code == 200
+            run = created.json()
+            assert run["status"] == "awaiting_search_approval"
+
+            no_csrf_search = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-search",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={
+                    "search_hash": run["search_hash"],
+                    "search_approval_version": 1,
+                },
+            )
+            assert no_csrf_search.status_code == 403
+
+            approved_search = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-search",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "search_hash": run["search_hash"],
+                    "search_approval_version": 1,
+                },
+            )
+            assert approved_search.status_code == 200
+            source_run = approved_search.json()
+            assert source_run["status"] == "awaiting_source_approval"
+
+            approved_sources = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-sources",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "source_ids": ["api-source-1"],
+                    "source_approval_version": source_run[
+                        "source_approval_version"
+                    ],
+                },
+            )
+            assert approved_sources.status_code == 200
+            evidence_run = approved_sources.json()
+            assert evidence_run["status"] == "ready"
+            assert evidence_run["evidence"][0]["source_id"] == "api-source-1"
+
+            chat = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/chat",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "question": "What does it build?",
+                    "provider_approved": True,
+                },
+            )
+            assert chat.status_code == 200
+            assert chat.json()["conversation"][0]["answer"].startswith(
+                "API-grounded:"
+            )
+
+            draft = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "provider_approved": True,
+                    "source_ids": ["api-source-1"],
+                    "profile_fields": ["skills"],
+                },
+            )
+            assert draft.status_code == 200
+            assert draft.json()["draft"]["provider"] == "fictional"
+            assert draft.json()["draft"]["profile_fields"] == ["skills"]
+
+            current_text = draft.json()["draft"]["text"]
+            for instruction in ("first edit", "second edit"):
+                edit = client.post(
+                    f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                    headers={
+                        "Origin": "http://127.0.0.1:5173",
+                        "X-CSRF-Token": csrf_token,
+                    },
+                    json={
+                        "provider_approved": True,
+                        "source_ids": ["api-source-1"],
+                        "profile_fields": ["skills"],
+                        "instruction": instruction,
+                        "current_text": current_text,
+                    },
+                )
+                assert edit.status_code == 200
+                current_text = edit.json()["draft"]["text"]
+                assert current_text.endswith(f"Revised {instruction}.")
+
+            cancelled = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/cancel",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+            )
+            assert cancelled.status_code == 200
+            assert cancelled.json()["status"] == "cancelled"
+    finally:
+        app.dependency_overrides.pop(api.read_database, None)
+        app.dependency_overrides.pop(api.write_database, None)
+        app.dependency_overrides.pop(
+            api.authenticated_read_database,
+            None,
+        )
 
 
 def test_candidate_profile_repository_roundtrip() -> None:
@@ -1715,6 +2027,13 @@ def test_search_current_jobs() -> None:
                 assert example["provider_id"] == "fictional"
                 assert example["attribution"] == "fictional"
                 assert example["observed_at"]
+                connection.execute(
+                    """
+                    UPDATE careersignal.provider_sync
+                    SET status = 'healthy'
+                    WHERE provider_id = 'fictional'
+                    """
+                )
                 connection.execute(
                     """
                     WITH vacancy AS (

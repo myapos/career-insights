@@ -1,0 +1,429 @@
+// @vitest-environment jsdom
+import { createApp, nextTick } from 'vue'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import CompanyResearch from '@/features/company-research/CompanyResearch.vue'
+import * as api from '@/api/client'
+
+describe('company research page', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('creates a run and requires explicit search approval', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: true,
+      authenticated: true,
+      csrf_token: 'csrf-token',
+    })
+    vi.spyOn(api, 'postJsonWithCsrf')
+      .mockResolvedValueOnce({
+        run_id: 'run-1',
+        status: 'awaiting_search_approval',
+        provider: 'not_configured',
+        query: '"Fictional Labs" company research',
+        search_hash: 'a'.repeat(64),
+        search_approval_version: 1,
+        sources: [],
+        evidence: [],
+        conversation: [],
+        draft: null,
+      })
+      .mockResolvedValueOnce({
+        run_id: 'run-1',
+        status: 'failed',
+        provider: 'not_configured',
+        sources: [],
+        evidence: [],
+        conversation: [],
+        draft: null,
+        error: 'No permitted live search provider is configured.',
+      })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() =>
+        expect(host.textContent).toContain('Approve search'),
+      )
+      expect(host.textContent).toContain(
+        '"Fictional Labs" company research',
+      )
+      expect(host.textContent).toContain('No discovery request has been sent')
+      const discoveryRow = host.querySelector('.discovery-row')
+      expect(discoveryRow?.querySelector('[aria-label="Approve search"]')).not.toBeNull()
+
+      const approve = host.querySelector<HTMLButtonElement>('button[aria-label="Approve search"]')
+      approve?.click()
+      await nextTick()
+
+      expect(api.postJsonWithCsrf).toHaveBeenCalledWith(
+        '/company-research/runs',
+        { job_id: 'job-1' },
+        'csrf-token',
+      )
+      expect(api.postJsonWithCsrf).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/approve-search',
+        expect.objectContaining({
+          search_hash: 'a'.repeat(64),
+          search_approval_version: 1,
+        }),
+        'csrf-token',
+      )
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('shows a browser-session error when signed out', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: false,
+      authenticated: false,
+      csrf_token: null,
+    })
+    const post = vi.spyOn(api, 'postJsonWithCsrf')
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() =>
+        expect(host.textContent).toContain(
+          'A local browser session is required',
+        ),
+      )
+      expect(post).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should disable clearing while pending and show confirmation once cleared', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: true, authenticated: true, csrf_token: 'csrf-token',
+    })
+    let finishCancel!: (value: object) => void
+    const post = vi.spyOn(api, 'postJsonWithCsrf')
+      .mockResolvedValueOnce({
+        run_id: 'run-1', status: 'failed', provider: 'not_configured',
+        sources: [], evidence: [], conversation: [], draft: null,
+        error: 'No permitted live search provider is configured.',
+      })
+      .mockReturnValueOnce(new Promise((resolve) => { finishCancel = resolve }))
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Retry'))
+      const activeEvent = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(activeEvent)
+      expect(activeEvent.defaultPrevented).toBe(true)
+      const clear = host.querySelector<HTMLButtonElement>('button[aria-label="Clear research"]')!
+      clear.click()
+      await nextTick()
+      expect(clear.disabled).toBe(true)
+      finishCancel({
+        run_id: 'run-1', status: 'cancelled', provider: 'not_configured',
+        sources: [], evidence: [], conversation: [], draft: null,
+      })
+      await vi.waitFor(() => expect(host.textContent).toContain('Research cleared.'))
+      expect(clear.disabled).toBe(true)
+      clear.click()
+      expect(post).toHaveBeenCalledTimes(2)
+      const clearedEvent = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(clearedEvent)
+      expect(clearedEvent.defaultPrevented).toBe(false)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should select all sources, reflect individual changes, and approve only the selection', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: true, authenticated: false, csrf_token: 'csrf-token',
+    })
+    const sources = ['one', 'two'].map((id) => ({
+      source_id: id, title: `Fictional ${id}`, url: `https://${id}.test`,
+      provider: 'tavily', snippet: '',
+    }))
+    let finishApproval!: (value: object) => void
+    const post = vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValueOnce({
+      run_id: 'run-1', status: 'awaiting_source_approval', provider: 'tavily',
+      source_approval_version: 2, sources, evidence: [], conversation: [], draft: null,
+    }).mockReturnValueOnce(new Promise((resolve) => { finishApproval = resolve }))
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelectorAll('.source-selection input')).toHaveLength(2))
+      const selectAll = host.querySelector<HTMLInputElement>('.source-select-all input')!
+      const individual = Array.from(host.querySelectorAll<HTMLInputElement>('.source-selection input'))
+      const approve = host.querySelector<HTMLButtonElement>('[aria-label="Retrieve approved sources"]')!
+      expect(selectAll.closest('label')?.textContent).toContain('Select all sources')
+      expect(selectAll.checked).toBe(false)
+      expect(approve.disabled).toBe(true)
+      selectAll.click()
+      await nextTick()
+      expect(individual.every((input) => input.checked)).toBe(true)
+      expect(post).toHaveBeenCalledTimes(1)
+      individual[0].click()
+      await nextTick()
+      expect(selectAll.checked).toBe(false)
+      expect(selectAll.indeterminate).toBe(true)
+      individual[0].click()
+      await nextTick()
+      expect(selectAll.checked).toBe(true)
+      expect(selectAll.indeterminate).toBe(false)
+      selectAll.click()
+      await nextTick()
+      expect(individual.every((input) => !input.checked)).toBe(true)
+      expect(approve.disabled).toBe(true)
+      individual[1].click()
+      await nextTick()
+      approve.click()
+      await nextTick()
+      expect(selectAll.disabled).toBe(true)
+      expect(individual.every((input) => input.disabled)).toBe(true)
+      expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/approve-sources',
+        { source_ids: ['two'], source_approval_version: 2 },
+        'csrf-token',
+      )
+      finishApproval({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources, evidence: [], conversation: [], draft: null,
+      })
+      await vi.waitFor(() => expect(host.textContent).toContain('Approved evidence'))
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should select and approve a source from the formatted source list', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: true, authenticated: true, csrf_token: 'csrf-token',
+    })
+    const source = {
+      source_id: 'source-1', title: 'Fictional Labs', url: 'https://example.com/',
+      provider: 'tavily', snippet: '## About\n\n- Research\n- Engineering',
+    }
+    const post = vi.spyOn(api, 'postJsonWithCsrf')
+      .mockResolvedValueOnce({
+        run_id: 'run-1', status: 'awaiting_source_approval', provider: 'tavily',
+        source_approval_version: 1, sources: [source], evidence: [], conversation: [], draft: null,
+      })
+      .mockResolvedValueOnce({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [source], evidence: [], conversation: [], draft: null,
+      })
+      .mockResolvedValueOnce({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [source], evidence: [], draft: null,
+        conversation: [{
+          question: 'What does this company do?',
+          answer: 'It builds tools [Source 1].',
+          provider: 'cloudflare_workers_ai',
+          model: '@cf/google/gemma-4-26b-a4b-it',
+        }],
+      })
+      .mockResolvedValueOnce({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [source], evidence: [], draft: null,
+        conversation: [
+          {
+            question: 'What does this company do?',
+            answer: 'It builds tools [Source 1].',
+            provider: 'cloudflare_workers_ai',
+            model: '@cf/google/gemma-4-26b-a4b-it',
+          },
+          {
+            question: 'What recent developments are mentioned?',
+            answer: 'None mentioned.',
+            provider: 'cloudflare_workers_ai',
+            model: '@cf/google/gemma-4-26b-a4b-it',
+          },
+        ],
+      })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelector('.source-selection input')).not.toBeNull())
+      const checkbox = host.querySelector<HTMLInputElement>('.source-selection input')!
+      const approve = host.querySelector<HTMLButtonElement>('button[aria-label="Retrieve approved sources"]')!
+      expect(approve.disabled).toBe(true)
+      expect(host.querySelector('details h2')?.textContent).toBe('About')
+      checkbox.click()
+      await nextTick()
+      expect(approve.disabled).toBe(false)
+      approve.click()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/approve-sources',
+        { source_ids: ['source-1'], source_approval_version: 1 },
+        'csrf-token',
+      ))
+      await vi.waitFor(() => expect(
+        host.querySelector('#research-question'),
+      ).not.toBeNull())
+      const workspace = host.querySelector('.workspace')!
+      const assistance = workspace.querySelector('.workspace-assistance')!
+      expect(workspace.firstElementChild?.getAttribute('aria-labelledby')).toBe('evidence-heading')
+      expect(Array.from(assistance.children, (panel) => panel.getAttribute('aria-labelledby')))
+        .toEqual(['conversation-heading', 'draft-heading'])
+      expect(host.textContent).toContain('Cloudflare Workers AI is tried first when configured')
+      expect(host.textContent).toContain('approved source excerpts')
+      expect(host.querySelector('#research-question')).not.toBeNull()
+      expect(host.textContent).toContain('Press Enter to ask; use Shift+Enter for a new line.')
+      expect(host.textContent).toContain('What does this company do?')
+
+      const question = host.querySelector<HTMLTextAreaElement>('#research-question')!
+      question.value = 'What does this company do?'
+      question.dispatchEvent(new Event('input'))
+      await nextTick()
+      const submit = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Ask about the evidence"]',
+      )!
+      expect(submit.disabled).toBe(true)
+      question.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(post).toHaveBeenCalledTimes(2)
+      host.querySelector<HTMLInputElement>('.cloud-consent input')!.click()
+      await nextTick()
+      expect(submit.disabled).toBe(false)
+      const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })
+      question.dispatchEvent(composingEnter)
+      expect(composingEnter.defaultPrevented).toBe(false)
+      const shiftEnter = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })
+      question.dispatchEvent(shiftEnter)
+      expect(shiftEnter.defaultPrevented).toBe(false)
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      question.dispatchEvent(enter)
+      expect(enter.defaultPrevented).toBe(true)
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/chat',
+        { question: 'What does this company do?', provider_approved: true },
+        'csrf-token',
+      ))
+      await vi.waitFor(() => expect(host.textContent).toContain(
+        'Generated with cloudflare_workers_ai',
+      ))
+      const consent = host.querySelector<HTMLInputElement>('.cloud-consent input')!
+      expect(consent.checked).toBe(true)
+
+      question.value = 'Unsent draft'
+      question.dispatchEvent(new Event('input'))
+      question.setSelectionRange(0, 0)
+      const up = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })
+      question.dispatchEvent(up)
+      await nextTick()
+      expect(up.defaultPrevented).toBe(true)
+      expect(question.value).toBe('What does this company do?')
+      question.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      await nextTick()
+      expect(question.value).toBe('Unsent draft')
+
+      question.value = 'What recent developments are mentioned?'
+      question.dispatchEvent(new Event('input'))
+      await nextTick()
+      submit.click()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/chat',
+        {
+          question: 'What recent developments are mentioned?',
+          provider_approved: true,
+        },
+        'csrf-token',
+      ))
+      expect(consent.checked).toBe(true)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should select profile fields independently of consent and generate a draft with the icon', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      enabled: true,
+      authenticated: true,
+      csrf_token: 'csrf-token',
+    })
+    let finishDraft!: (value: object) => void
+    const post = vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValueOnce({
+      run_id: 'run-1',
+      status: 'ready',
+      provider: 'tavily',
+      sources: [],
+      evidence: [],
+      conversation: [],
+      draft: null,
+    }).mockReturnValueOnce(new Promise((resolve) => { finishDraft = resolve }))
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() =>
+        expect(host.querySelector('button[aria-label="Create draft preview"]')).not.toBeNull(),
+      )
+      const create = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Create draft preview"]',
+      )!
+      expect(create.disabled).toBe(true)
+      const inputs = Array.from(host.querySelectorAll<HTMLInputElement>('.draft-panel fieldset input'))
+      const selectAll = inputs[0]!
+      const fields = inputs.slice(1)
+      const consent = host.querySelector<HTMLInputElement>('.draft-consent input')!
+      expect(consent.closest('.draft-consent-row')?.contains(create)).toBe(true)
+      expect(selectAll.indeterminate).toBe(true)
+      expect(consent.checked).toBe(false)
+      selectAll.click()
+      await nextTick()
+      expect(fields.every((input) => input.checked)).toBe(true)
+      expect(selectAll.checked).toBe(true)
+      expect(consent.checked).toBe(false)
+      fields[1]!.click()
+      await nextTick()
+      expect(selectAll.indeterminate).toBe(true)
+      selectAll.click()
+      await nextTick()
+      selectAll.click()
+      await nextTick()
+      expect(fields.every((input) => !input.checked)).toBe(true)
+      consent.click()
+      await nextTick()
+      expect(create.disabled).toBe(true)
+      fields[0]!.click()
+      await nextTick()
+      expect(create.disabled).toBe(false)
+      create.click()
+      await nextTick()
+      expect(host.querySelector('.draft-panel [role="status"]')?.textContent)
+        .toContain('Generating cover-letter preview')
+      expect(create.disabled).toBe(true)
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/draft',
+        { provider_approved: true, source_ids: [], profile_fields: ['skills'] },
+        'csrf-token',
+      ))
+      finishDraft({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [], evidence: [], conversation: [], draft: {
+          text: 'Dear Hiring Team', provider: 'fictional', model: 'fixture',
+          source_ids: [], profile_fields: ['skills'],
+        },
+      })
+      await vi.waitFor(() => expect(host.querySelector('.draft-panel [role="status"]')).toBeNull())
+      expect(host.querySelector<HTMLTextAreaElement>('.draft-text')?.value).toBe('Dear Hiring Team')
+      expect(create.disabled).toBe(true)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+})

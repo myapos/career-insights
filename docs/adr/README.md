@@ -31,6 +31,7 @@ ADRs capture consequential decisions and their trade-offs. Proposed records are 
 | [0023](0023-openrouter-backup-on-missing-tool-call.md) | Accepted | Use OpenRouter if Cloudflare omits its required search tool call |
 | [0024](0024-cloud-title-matching.md) | Accepted | Match bounded candidate job titles using consented cloud AI |
 | [0025](0025-degraded-source-career-evidence.md) | Accepted | Include retained degraded-provider evidence with explicit disclosure in career guidance |
+| [0026](0026-phase-6-company-research-workflow.md) | Accepted | Use isolated bounded LangGraph state with explicit external-action approvals |
 
 ## Template
 

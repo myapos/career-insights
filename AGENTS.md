@@ -6,7 +6,7 @@ These instructions apply to the entire repository. More specific `AGENTS.md` fil
 
 ## Current phase
 
-Phase 1 implementation is approved. Scope changes to the local data foundation in the roadmap.
+Phase 6 implementation is approved. Scope changes to the Phase 6 roadmap and its exit gate.
 
 Documentation work in this phase includes:
 

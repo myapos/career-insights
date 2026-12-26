@@ -11,6 +11,7 @@ const props = withDefaults(defineProps<{
   hideTooltip?: boolean
   align?: 'start' | 'end'
   type?: 'button' | 'submit'
+  href?: string
   plain?: boolean
   tapTooltip?: boolean
 }>(), { align: 'start', type: 'button' })
@@ -22,11 +23,13 @@ const { tooltipOpen, dismissed, toggleTooltip, dismissTooltip, closeOnBlur } =
 
 <template>
   <span ref="control" class="icon-control" @mouseleave="dismissed = false">
-    <button
+    <component
+      :is="href ? 'a' : 'button'"
       v-bind="$attrs"
       class="icon-button"
       :class="{ plain }"
-      :type="type"
+      :href="href"
+      :type="href ? undefined : type"
       :aria-label="label"
       @focus="dismissed = false"
       @blur="closeOnBlur"
@@ -35,7 +38,7 @@ const { tooltipOpen, dismissed, toggleTooltip, dismissTooltip, closeOnBlur } =
     >
       <component :is="icon" :size="18" aria-hidden="true" focusable="false" />
       <slot />
-    </button>
+    </component>
     <span v-if="!hideTooltip && !dismissed" class="tooltip" :class="{ 'tooltip-end': align === 'end', 'tooltip-open': tooltipOpen }" aria-hidden="true">
       <span>{{ tooltip ?? label }}</span>
     </span>

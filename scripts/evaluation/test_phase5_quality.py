@@ -7,6 +7,7 @@ for an empty disposable database; the entire fixture is rolled back.
 
 import json
 import os
+from typing import TypedDict, cast
 from uuid import UUID
 
 import psycopg
@@ -17,6 +18,47 @@ from careersignal.read_models import (
     current_career_guidance,
     current_skill_matches,
 )
+
+
+class JobLabel(TypedDict):
+    role: str
+    skills: set[str]
+    eligibility: str
+    employment: str
+    required: list[str]
+    preferred: list[str]
+    source: str
+
+
+class ProfileResult(TypedDict):
+    profile: str
+    returned: int
+    top: int
+    skill_relevant: int
+    role_relevant: int
+    baseline_role_relevant: int
+    result: str
+
+
+class GuidanceExample(TypedDict):
+    source_url: str
+
+
+class GuidanceSkill(TypedDict):
+    label: str
+    jobs: int
+    required_jobs: int
+    preferred_jobs: int
+    selected: bool
+    examples: list[GuidanceExample]
+
+
+class GuidanceRole(TypedDict):
+    label: str
+    jobs: int
+    covered_jobs: int
+    skills: list[GuidanceSkill]
+
 
 # Role and skill labels are deliberately authored independently of the SQL.
 # Each sequence represents one fictional listing, not a provider dataset.
@@ -80,7 +122,7 @@ ROLE_JOBS = {
 }
 
 # Target roles are separately labeled for comparison with and without ranking.
-PROFILES = [
+PROFILES: list[tuple[str, str, list[str], str | None, str | None]] = [
     ("data-python", "Data Engineer", ["Python", "SQL"], None, None),
     ("data-cloud", "Data Engineer", ["SQL", "AWS"], "Germany", "full_time"),
     (
@@ -142,10 +184,11 @@ def test_phase5_quality_evaluation() -> None:
     with psycopg.connect(url) as conn:
         # Never combine this evaluation with real or previously seeded data.
         for table in ("providers", "canonical_jobs", "source_records"):
-            count = conn.execute(
+            row_count = conn.execute(
                 f"SELECT count(*) FROM careersignal.{table}"
-            ).fetchone()[0]
-            if count:
+            ).fetchone()
+            assert row_count is not None
+            if row_count[0]:
                 pytest.fail(f"Evaluation database is not empty: {table}")
         run = UUID("00000000-0000-4000-8000-000000000001")
         conn.execute(
@@ -163,21 +206,21 @@ def test_phase5_quality_evaluation() -> None:
             "VALUES ('fictional', 'healthy', now(), %s)",
             (run,),
         )
-        jobs = {}
+        jobs: dict[str, JobLabel] = {}
         for role, listings in ROLE_JOBS.items():
             for repetition in range(12):
-                for i, skills in enumerate(listings):
+                for i, listing_skills in enumerate(listings):
                     job_id = UUID(int=len(jobs) + 2)
-                    eligibility = ("Germany", "Greece", "USA")[i % 3]
-                    employment = ("full_time", "contract")[i % 2]
-                    required = list(skills[:1])
-                    preferred = list(skills[1:])
+                    listing_eligibility = ("Germany", "Greece", "USA")[i % 3]
+                    listing_employment = ("full_time", "contract")[i % 2]
+                    required = list(listing_skills[:1])
+                    preferred = list(listing_skills[1:])
                     source = f"https://example.invalid/{job_id}"
                     jobs[str(job_id)] = {
                         "role": role,
-                        "skills": set(skills),
-                        "eligibility": eligibility,
-                        "employment": employment,
+                        "skills": set(listing_skills),
+                        "eligibility": listing_eligibility,
+                        "employment": listing_employment,
                         "required": required,
                         "preferred": preferred,
                         "source": source,
@@ -204,12 +247,12 @@ def test_phase5_quality_evaluation() -> None:
                             job_id,
                             source,
                             role,
-                            list(skills),
+                            list(listing_skills),
                             Jsonb(
                                 {"required": required, "preferred": preferred}
                             ),
-                            eligibility,
-                            employment,
+                            listing_eligibility,
+                            listing_employment,
                         ),
                     )
         # A listing with no skill evidence must never be treated as a match.
@@ -228,8 +271,8 @@ def test_phase5_quality_evaluation() -> None:
                        'Fictional Company')""",
             (run, missing_id),
         )
-        profiles = []
-        violations = []
+        profiles: list[ProfileResult] = []
+        violations: list[str] = []
         for name, target, skills, eligibility, employment in PROFILES:
             role_ids_by_label = {
                 "Data Engineer": "family:data-engineer",
@@ -301,51 +344,68 @@ def test_phase5_quality_evaluation() -> None:
             "family:platform-engineer",
             "family:ai-ml-engineer",
         ]
-        guidance = current_career_guidance(conn, ["Python", "SQL"], role_ids)
+        guidance = cast(
+            list[GuidanceRole],
+            current_career_guidance(conn, ["Python", "SQL"], role_ids),
+        )
         checked = 0
         unsupported = []
-        for row in guidance:
+        for guidance_row in guidance:
             relevant_jobs = [
-                j for j in jobs.values() if j["role"] == row["label"]
+                j for j in jobs.values() if j["role"] == guidance_row["label"]
             ]
             expected_labels = set().union(
                 *(job["skills"] for job in relevant_jobs)
             )
             checked += 1
-            if {skill["label"] for skill in row["skills"]} != expected_labels:
-                unsupported.append(f"{row['label']}: skill coverage")
+            if {
+                skill["label"] for skill in guidance_row["skills"]
+            } != expected_labels:
+                unsupported.append(f"{guidance_row['label']}: skill coverage")
             for field, expected in (
                 ("jobs", len(relevant_jobs)),
                 ("covered_jobs", len(relevant_jobs)),
             ):
                 checked += 1
-                if row[field] != expected:
-                    unsupported.append(f"{row['label']}: {field}")
-            for skill in row["skills"]:
-                label = skill["label"]
+                if guidance_row.get(field) != expected:
+                    unsupported.append(f"{guidance_row['label']}: {field}")
+            for skill in guidance_row["skills"]:
+                skill_label = skill["label"]
                 for field, expected in (
-                    ("jobs", sum(label in j["skills"] for j in relevant_jobs)),
+                    (
+                        "jobs",
+                        sum(skill_label in j["skills"] for j in relevant_jobs),
+                    ),
                     (
                         "required_jobs",
-                        sum(label in j["required"] for j in relevant_jobs),
+                        sum(
+                            skill_label in j["required"] for j in relevant_jobs
+                        ),
                     ),
                     (
                         "preferred_jobs",
-                        sum(label in j["preferred"] for j in relevant_jobs),
+                        sum(
+                            skill_label in j["preferred"]
+                            for j in relevant_jobs
+                        ),
                     ),
-                    ("selected", label in {"Python", "SQL"}),
+                    ("selected", skill_label in {"Python", "SQL"}),
                 ):
                     checked += 1
-                    if skill[field] != expected:
-                        unsupported.append(f"{row['label']}: {label} {field}")
+                    if skill.get(field) != expected:
+                        unsupported.append(
+                            f"{guidance_row['label']}: {skill_label} {field}"
+                        )
                 for example in skill["examples"]:
                     checked += 1
                     if not any(
                         j["source"] == example["source_url"]
-                        and label in j["skills"]
+                        and skill_label in j["skills"]
                         for j in relevant_jobs
                     ):
-                        unsupported.append(f"{row['label']}: {label} source")
+                        unsupported.append(
+                            f"{guidance_row['label']}: {skill_label} source"
+                        )
         report = {
             "profiles": profiles,
             "hard_filter_jobs_checked": sum(

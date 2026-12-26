@@ -1,0 +1,325 @@
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ApiError, get, postJsonWithCsrf } from '@/api/client'
+import type { CompanyResearchRun } from '@/features/company-research/types/companyResearch'
+
+const profileFields = [
+  ['skills', 'Skills'],
+  ['experience', 'Experience'],
+  ['experience_years', 'Years of experience'],
+  ['seniority', 'Seniority'],
+  ['domain', 'Domain'],
+  ['goals', 'Career goals'],
+  ['location', 'Location'],
+  ['work_policy', 'Work policy'],
+  ['employment_type', 'Employment type'],
+] as const
+
+interface AuthSession {
+  enabled: boolean
+  authenticated: boolean
+  csrf_token: string | null
+}
+
+interface CompanyResearchApi {
+  session(): Promise<AuthSession>
+  create(jobId: string, csrfToken: string): Promise<CompanyResearchRun>
+  approveSearch(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
+  approveSources(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
+  chat(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
+  draft(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
+  cancel(runId: string, csrfToken: string): Promise<CompanyResearchRun>
+  retry(runId: string, csrfToken: string): Promise<CompanyResearchRun>
+}
+
+const defaultApi: CompanyResearchApi = {
+  session: () => get<AuthSession>('/auth/session'),
+  create: (jobId, csrfToken) =>
+    postJsonWithCsrf('/company-research/runs', { job_id: jobId }, csrfToken),
+  approveSearch: (runId, payload, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/approve-search`, payload, csrfToken),
+  approveSources: (runId, payload, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/approve-sources`, payload, csrfToken),
+  chat: (runId, payload, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/chat`, payload, csrfToken),
+  draft: (runId, payload, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/draft`, payload, csrfToken),
+  cancel: (runId, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/cancel`, {}, csrfToken),
+  retry: (runId, csrfToken) =>
+    postJsonWithCsrf(`/company-research/runs/${runId}/retry`, {}, csrfToken),
+}
+
+export function useCompanyResearch(
+  jobId: () => string,
+  api: CompanyResearchApi = defaultApi,
+) {
+  const run = ref<CompanyResearchRun>()
+  const csrfToken = ref<string>()
+  const authenticated = ref(false)
+  const loading = ref(false)
+  const generatingDraft = ref(false)
+  const editingDraft = ref(false)
+  const error = ref('')
+  const runUnavailable = ref(false)
+  const question = ref('')
+  const cloudAnswerConsent = ref(false)
+  const selectedSourceIds = ref<string[]>([])
+  const selectedProfileFields = ref<string[]>(['skills'])
+  const cloudDraftConsent = ref(false)
+  const draftText = ref('')
+  const draftInstruction = ref('')
+  const draftInstructionHistory = ref<string[]>([])
+
+  const allSourcesSelected = computed({
+    get: () => {
+      const sources = run.value?.sources ?? []
+      return sources.length > 0 && sources.every((source) => selectedSourceIds.value.includes(source.source_id))
+    },
+    set: (selected: boolean) => {
+      selectedSourceIds.value = selected ? (run.value?.sources ?? []).map((source) => source.source_id) : []
+    },
+  })
+  const someSourcesSelected = computed(() =>
+    !allSourcesSelected.value
+    && (run.value?.sources ?? []).some((source) => selectedSourceIds.value.includes(source.source_id)),
+  )
+
+  const allProfileFieldsSelected = computed({
+    get: () => profileFields.every(([field]) => selectedProfileFields.value.includes(field)),
+    set: (selected: boolean) => {
+      selectedProfileFields.value = selected ? profileFields.map(([field]) => field) : []
+    },
+  })
+  const someProfileFieldsSelected = computed(() =>
+    selectedProfileFields.value.length > 0 && !allProfileFieldsSelected.value,
+  )
+
+  const canChat = computed(() =>
+    run.value?.status === 'ready' && !runUnavailable.value,
+  )
+  const canDraft = computed(() =>
+    run.value?.status === 'ready'
+    && !runUnavailable.value
+    && authenticated.value
+    && cloudDraftConsent.value
+    && selectedProfileFields.value.length > 0
+    && !run.value.draft
+  )
+  const canEditDraft = computed(() =>
+    run.value?.status === 'ready'
+    && !runUnavailable.value
+    && authenticated.value
+    && cloudDraftConsent.value
+    && selectedProfileFields.value.length > 0
+    && Boolean(run.value.draft)
+    && draftInstruction.value.trim().length > 0
+    && draftInstruction.value.trim().length <= 500,
+  )
+
+  function requestError(caught: unknown, fallback: string): string {
+    if (caught instanceof ApiError && caught.status === 404) {
+      runUnavailable.value = true
+      return 'This research run is unavailable or expired. We cannot confirm whether server-side state was cleared; it may have been lost after an API restart or reload. Return to Jobs to start a new run.'
+    }
+    return caught instanceof Error ? caught.message : fallback
+  }
+
+  function warnBeforeUnload(event: BeforeUnloadEvent) {
+    if (!run.value || run.value.status === 'cancelled') return
+    event.preventDefault()
+    event.returnValue = ''
+  }
+
+  async function create() {
+    if (!jobId() || loading.value) return
+    loading.value = true
+    error.value = ''
+    runUnavailable.value = false
+    try {
+      const session = await api.session()
+      authenticated.value = session.authenticated
+      if (!session.csrf_token) {
+        error.value = 'A local browser session is required to start research.'
+        return
+      }
+      csrfToken.value = session.csrf_token
+      run.value = await api.create(jobId(), session.csrf_token)
+      selectedSourceIds.value = []
+      cloudDraftConsent.value = false
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : 'Research could not start.'
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function approveSearch() {
+    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
+    loading.value = true
+    error.value = ''
+    try {
+      run.value = await api.approveSearch(run.value.run_id, {
+        search_hash: run.value.search_hash,
+        search_approval_version: run.value.search_approval_version,
+      }, csrfToken.value)
+    } catch (caught) {
+      error.value = requestError(caught, 'Search approval failed.')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function approveSources() {
+    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
+    loading.value = true
+    error.value = ''
+    try {
+      run.value = await api.approveSources(run.value.run_id, {
+        source_ids: [...selectedSourceIds.value],
+        source_approval_version: run.value.source_approval_version,
+      }, csrfToken.value)
+    } catch (caught) {
+      error.value = requestError(caught, 'Source approval failed.')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function sendQuestion() {
+    if (
+      !run.value
+      || !csrfToken.value
+      || loading.value
+      || !canChat.value
+      || !cloudAnswerConsent.value
+      || !question.value.trim()
+      || question.value.trim().length > 500
+    ) return
+    loading.value = true
+    error.value = ''
+    try {
+      run.value = await api.chat(run.value.run_id, {
+        question: question.value.trim(),
+        provider_approved: true,
+      }, csrfToken.value)
+      question.value = ''
+    } catch (caught) {
+      error.value = requestError(caught, 'The follow-up failed.')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function requestDraft() {
+    if (!run.value || !csrfToken.value || loading.value || !canDraft.value) return
+    loading.value = true
+    generatingDraft.value = true
+    error.value = ''
+    try {
+      run.value = await api.draft(run.value.run_id, {
+        provider_approved: true,
+        source_ids: run.value.evidence.map((item) => item.source_id),
+        profile_fields: [...selectedProfileFields.value],
+      }, csrfToken.value)
+      draftText.value = run.value.draft?.text ?? ''
+    } catch (caught) {
+      error.value = requestError(caught, 'Draft generation failed.')
+    } finally {
+      generatingDraft.value = false
+      loading.value = false
+    }
+  }
+
+  async function editDraft() {
+    if (
+      !run.value
+      || !csrfToken.value
+      || loading.value
+      || !canEditDraft.value
+      || !draftText.value.trim()
+    ) return
+    loading.value = true
+    generatingDraft.value = true
+    editingDraft.value = true
+    error.value = ''
+    try {
+      const instruction = draftInstruction.value.trim()
+      draftInstructionHistory.value = [
+        instruction,
+        ...draftInstructionHistory.value.filter((item) => item !== instruction),
+      ].slice(0, 20)
+      run.value = await api.draft(run.value.run_id, {
+        provider_approved: true,
+        source_ids: run.value.evidence.map((item) => item.source_id),
+        profile_fields: [...selectedProfileFields.value],
+        instruction,
+        current_text: draftText.value,
+      }, csrfToken.value)
+      draftText.value = run.value.draft?.text ?? ''
+      draftInstruction.value = ''
+    } catch (caught) {
+      error.value = requestError(caught, 'Draft editing failed.')
+    } finally {
+      generatingDraft.value = false
+      editingDraft.value = false
+      loading.value = false
+    }
+  }
+
+  async function cancel() {
+    if (
+      !run.value
+      || !csrfToken.value
+      || loading.value
+      || runUnavailable.value
+      || run.value.status === 'cancelled'
+    ) return
+    loading.value = true
+    error.value = ''
+    try {
+      const cancelled = await api.cancel(run.value.run_id, csrfToken.value)
+      run.value = {
+        ...cancelled, sources: [], evidence: [], conversation: [], draft: null,
+      }
+      selectedSourceIds.value = []
+      cloudDraftConsent.value = false
+      draftText.value = ''
+      draftInstruction.value = ''
+      draftInstructionHistory.value = []
+    } catch (caught) {
+      error.value = requestError(caught, 'Cancellation failed.')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function retry() {
+    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
+    loading.value = true
+    error.value = ''
+    try {
+      run.value = await api.retry(run.value.run_id, csrfToken.value)
+    } catch (caught) {
+      error.value = requestError(caught, 'Retry failed.')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  onMounted(() => {
+    window.addEventListener('beforeunload', warnBeforeUnload)
+    void create()
+  })
+  onBeforeUnmount(() => {
+    window.removeEventListener('beforeunload', warnBeforeUnload)
+  })
+
+  return {
+    run, authenticated, loading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
+    selectedSourceIds, allSourcesSelected, someSourcesSelected,
+    profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
+    cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
+    create, approveSearch, approveSources, sendQuestion, requestDraft, editDraft,
+    cancel, retry,
+  }
+}

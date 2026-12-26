@@ -7,12 +7,13 @@ dependencies = [
     "fastapi==0.124.4",
     "httpx==0.28.1",
     "itsdangerous==2.2.0",
+    "langgraph==1.0.8",
     "psycopg[binary]==3.2.9",
     "uvicorn==0.38.0",
 ]
 
 [project.optional-dependencies]
-dev = ["mypy==1.16.1", "pytest==8.4.1", "ruff==0.12.2"]
+dev = ["mypy==1.19.1", "pytest==8.4.1", "ruff==0.12.2"]
 
 [build-system]
 requires = ["setuptools==80.9.0"]
@@ -42,3 +43,4 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".", "src"]
