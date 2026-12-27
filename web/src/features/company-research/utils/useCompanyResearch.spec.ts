@@ -252,6 +252,9 @@ describe('useCompanyResearch', () => {
     api.draft.mockRejectedValueOnce(new Error('Draft edit unavailable'))
     await research.editDraft()
     expect(research.draftInstruction.value).toBe('Shorten it again.')
+    expect(research.draftInstructionHistory.value).toEqual([
+      'Make it shorter and remove the final paragraph.', 'Shorten it briefly.', 'Shorten it again.',
+    ])
     expect(research.draftText.value).toBe('Shorter draft.')
     expect(research.error.value).toBe('Draft edit unavailable')
     research.run.value = { ...research.run.value!, draft: null }
@@ -286,6 +289,40 @@ describe('useCompanyResearch', () => {
     expect(research.error.value).toContain('cannot confirm')
     expect(research.run.value?.status).toBe('failed')
     expect(research.loading.value).toBe(false)
+  })
+
+  it('should keep the run available when a draft has no saved profile', async () => {
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValue({ run_id: 'run-1', status: 'ready', provider: 'tavily', sources: [], evidence: [], conversation: [], draft: null }),
+      approveSearch: vi.fn(), approveSources: vi.fn(), chat: vi.fn(),
+      draft: vi.fn().mockRejectedValue(new ApiError(404, 'No locally reviewed profile is available.')),
+      cancel: vi.fn(), retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.cloudDraftConsent.value = true
+    await research.requestDraft()
+    expect(research.runUnavailable.value).toBe(false)
+    expect(research.error.value).toBe('No locally reviewed profile is available.')
+    expect(research.canChat.value).toBe(true)
+  })
+
+  it('should clear an empty run and propose a newly entered query', async () => {
+    const empty = { run_id: 'run-1', status: 'failed', provider: 'tavily', sources: [], evidence: [], conversation: [], draft: null, error: 'No sources were found.' }
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValueOnce(empty).mockResolvedValueOnce({ ...empty, run_id: 'run-2', status: 'awaiting_search_approval' }),
+      approveSearch: vi.fn(), approveSources: vi.fn(), chat: vi.fn(), draft: vi.fn(),
+      cancel: vi.fn().mockResolvedValue({ ...empty, status: 'cancelled' }), retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.newQuery.value = '  Fictional company products  '
+    await research.restartSearch()
+    expect(api.cancel).toHaveBeenCalledWith('run-1', 'token')
+    expect(api.create).toHaveBeenLastCalledWith('job-1', 'token', 'Fictional company products')
+    expect(research.run.value?.status).toBe('awaiting_search_approval')
   })
 
   it('should track chat and draft processing independently', async () => {
@@ -350,6 +387,63 @@ describe('useCompanyResearch', () => {
     })
     await draftPending
     expect(research.loading.value).toBe(false)
+    expect(research.run.value?.conversation[0]?.answer).toBe('It does work.')
+    expect(research.run.value?.draft?.text).toBe('Short draft')
+  })
+
+  it('should ignore a generation response received after cancellation', async () => {
+    let finishChat!: (value: object) => void
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [], draft: null,
+    }
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValue(ready),
+      approveSearch: vi.fn(), approveSources: vi.fn(),
+      chat: vi.fn().mockReturnValue(new Promise((resolve) => { finishChat = resolve })),
+      draft: vi.fn(),
+      cancel: vi.fn().mockResolvedValue({ ...ready, status: 'cancelled' }),
+      retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.question.value = 'Question'
+    research.cloudAnswerConsent.value = true
+    const pending = research.sendQuestion()
+    await research.cancel()
+    finishChat({ ...ready, conversation: [{ question: 'Question', answer: 'Answer' }] })
+    await pending
+    expect(research.run.value?.status).toBe('cancelled')
+    expect(research.run.value?.conversation).toEqual([])
+  })
+
+  it('should preserve a completed draft when an older chat response arrives', async () => {
+    let finishChat!: (value: object) => void
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [], draft: null,
+    }
+    const draft = { text: 'New draft', provider: 'cloud', model: 'fixture', source_ids: [], profile_fields: ['skills'] }
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValue(ready),
+      approveSearch: vi.fn(), approveSources: vi.fn(),
+      chat: vi.fn().mockReturnValue(new Promise((resolve) => { finishChat = resolve })),
+      draft: vi.fn().mockResolvedValue({ ...ready, draft }),
+      cancel: vi.fn(), retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.question.value = 'Question'
+    research.cloudAnswerConsent.value = true
+    research.cloudDraftConsent.value = true
+    const pending = research.sendQuestion()
+    await research.requestDraft()
+    finishChat({ ...ready, conversation: [{ question: 'Question', answer: 'Answer' }] })
+    await pending
+    expect(research.run.value?.draft?.text).toBe('New draft')
+    expect(research.run.value?.conversation[0]?.answer).toBe('Answer')
   })
 
   it('explains a lost run and prevents repeated chat requests', async () => {

@@ -1001,6 +1001,7 @@ def _generate_ollama(
             not isinstance(body, dict)
             or body.get("model") != settings.model
             or body.get("error")
+            or body.get("done_reason") == "length"
             or not isinstance(content, str)
             or not content.strip()
         ):
@@ -1072,7 +1073,11 @@ def _generate_openrouter(
         choice = choices[0]
         message = choice.get("message") if isinstance(choice, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        if (
+            not isinstance(content, str)
+            or not content.strip()
+            or choice.get("finish_reason") == "length"
+        ):
             raise GenerationUnavailable("Model returned an invalid response")
         raw_model = body.get("model")
         if not isinstance(raw_model, str) or (
@@ -1131,6 +1136,10 @@ def _generate_cloudflare(
             or body.get("model") != CLOUDFLARE_MODEL
             or not isinstance(content, str)
             or not content.strip()
+            or (
+                isinstance(choice, dict)
+                and choice.get("finish_reason") == "length"
+            )
             or (isinstance(message, dict) and message.get("refusal"))
         ):
             raise GenerationUnavailable(

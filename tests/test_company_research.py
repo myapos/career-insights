@@ -66,6 +66,7 @@ class FakeGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        history: tuple[dict[str, str], ...] = (),
         provider: Literal["cloud", "ollama"] = "cloud",
         model: str = "",
     ) -> GeneratedAnswer:
@@ -460,6 +461,181 @@ def test_concurrent_search_approvals_do_not_repeat_discovery() -> None:
         with pytest.raises(ApprovalRejected):
             second.result(timeout=5)
     assert len(search.queries) == 1
+
+
+def test_slow_search_does_not_block_another_run() -> None:
+    entered, release = Event(), Event()
+
+    class BlockingSearch(FakeSearch):
+        def discover(self, query: str) -> list[SearchSource]:
+            entered.set()
+            assert release.wait(timeout=5)
+            return super().discover(query)
+
+    service = CompanyResearchService(search=BlockingSearch())
+    first = service.create(
+        scope="one", job_id=uuid4(), job_title="Engineer", company="A"
+    )
+    second = service.create(
+        scope="two", job_id=uuid4(), job_title="Engineer", company="B"
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(
+            service.approve_search,
+            scope="one",
+            run_id=UUID(str(first["run_id"])),
+            search_hash=str(first["search_hash"]),
+            search_approval_version=1,
+        )
+        try:
+            assert entered.wait(timeout=5)
+            cancelled = pool.submit(
+                service.cancel, scope="two", run_id=UUID(str(second["run_id"]))
+            )
+            assert cancelled.result(timeout=2)["status"] == "cancelled"
+        finally:
+            release.set()
+        assert (
+            pending.result(timeout=5)["status"] == "awaiting_source_approval"
+        )
+
+
+def test_generation_idempotency_replays_and_rejects_changed_payload() -> None:
+    service = CompanyResearchService()
+    run = service.create(
+        scope="browser", job_id=uuid4(), job_title="Engineer", company="A"
+    )
+    run_id, key = UUID(str(run["run_id"])), uuid4()
+    calls: list[int] = []
+
+    def operation() -> dict[str, object]:
+        calls.append(1)
+        return {"result": "completed"}
+
+    def request(scope: str, question: str) -> dict[str, object]:
+        return service.generate_once(
+            scope=scope,
+            run_id=run_id,
+            key=key,
+            payload={"question": question},
+            operation=operation,
+        )
+
+    assert request("browser", "hello") == {"result": "completed"}
+    assert request("browser", "hello") == {"result": "completed"}
+    assert len(calls) == 1
+    with pytest.raises(ApprovalRejected, match="different request"):
+        request("browser", "different")
+    with pytest.raises(RunNotFound):
+        request("other", "hello")
+
+
+def test_generation_uncertain_outcome_is_not_repeated() -> None:
+    service = CompanyResearchService()
+    run = service.create(
+        scope="browser", job_id=uuid4(), job_title="Engineer", company="A"
+    )
+    run_id, key = UUID(str(run["run_id"])), uuid4()
+    calls: list[int] = []
+
+    def operation() -> dict[str, object]:
+        calls.append(1)
+        raise ProviderUnavailable("Provider outcome unknown")
+
+    for error in (ProviderUnavailable, ApprovalRejected):
+        with pytest.raises(error):
+            service.generate_once(
+                scope="browser",
+                run_id=run_id,
+                key=key,
+                payload={"question": "hello"},
+                operation=operation,
+            )
+    assert len(calls) == 1
+
+
+def test_empty_discovery_reports_no_results() -> None:
+    class EmptySearch(FakeSearch):
+        def discover(self, query: str) -> list[SearchSource]:
+            return []
+
+    service = CompanyResearchService(search=EmptySearch())
+    run = service.create(
+        scope="browser", job_id=uuid4(), job_title="Engineer", company="A"
+    )
+    result = service.approve_search(
+        scope="browser",
+        run_id=UUID(str(run["run_id"])),
+        search_hash=str(run["search_hash"]),
+        search_approval_version=1,
+    )
+    assert result["status"] == "failed"
+    assert "No sources were found" in str(result["error"])
+    assert result["retryable"] is False
+
+
+def test_followup_receives_history_and_conversation_is_bounded() -> None:
+    class RecordingGeneration(FakeGeneration):
+        histories: list[tuple[dict[str, str], ...]] = []
+
+        def answer(
+            self,
+            question: str,
+            evidence: tuple[RetrievedEvidence, ...],
+            *,
+            cloud_approved: bool,
+            history: tuple[dict[str, str], ...] = (),
+            provider: Literal["cloud", "ollama"] = "cloud",
+            model: str = "",
+        ) -> GeneratedAnswer:
+            self.histories.append(history)
+            return super().answer(
+                question,
+                evidence,
+                cloud_approved=cloud_approved,
+                history=history,
+                provider=provider,
+                model=model,
+            )
+
+    generation = RecordingGeneration()
+    service = CompanyResearchService(
+        search=FakeSearch(), retriever=FakeRetriever(), generation=generation
+    )
+    run = service.create(
+        scope="browser", job_id=uuid4(), job_title="Engineer", company="A"
+    )
+    run_id = UUID(str(run["run_id"]))
+    discovered = service.approve_search(
+        scope="browser",
+        run_id=run_id,
+        search_hash=str(run["search_hash"]),
+        search_approval_version=1,
+    )
+    service.approve_sources(
+        scope="browser",
+        run_id=run_id,
+        source_ids=["source-1"],
+        source_approval_version=int(
+            str(discovered["source_approval_version"])
+        ),
+    )
+    for i in range(20):
+        service.chat(
+            scope="browser",
+            run_id=run_id,
+            question=f"Question {i}",
+            provider_approved=True,
+        )
+    assert generation.histories[1][0]["question"] == "Question 0"
+    assert len(generation.histories[-1]) == 5
+    with pytest.raises(CompanyResearchError, match="Conversation limit"):
+        service.chat(
+            scope="browser",
+            run_id=run_id,
+            question="One more",
+            provider_approved=True,
+        )
 
 
 def test_unapproved_or_empty_source_selection_never_retrieves() -> None:

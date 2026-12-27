@@ -3,6 +3,8 @@
 import hashlib
 import json
 import socket
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from uuid import UUID, uuid4
 
 import httpx
@@ -38,6 +40,41 @@ class PrivateResolver:
         self, host: str, port: int, *, type: int
     ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
         return [(socket.AF_INET, type, 0, "", ("127.0.0.1", port))]
+
+
+def test_slow_provider_operation_does_not_block_another_session() -> None:
+    entered, release = Event(), Event()
+    with httpx.Client() as client:
+        provider = CompanyResearchProvider(
+            provider="tavily", api_key="fixture", client=client, dry_run=False
+        )
+
+        def blocked() -> tuple[str, None]:
+            entered.set()
+            assert release.wait(timeout=5)
+            return "first", None
+
+        def execute(session: str, action: object) -> str:
+            return provider._execute_operation(
+                session_id=session,
+                operation_key="key",
+                endpoint="search",
+                target_hosts=(),
+                execute=action,  # type: ignore[arg-type]
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(execute, "first", blocked)
+            try:
+                assert entered.wait(timeout=5)
+                second = pool.submit(
+                    execute, "second", lambda: ("second", None)
+                )
+                assert second.result(timeout=2) == "second"
+                provider.clear_session("second")
+            finally:
+                release.set()
+            assert first.result(timeout=5) == "first"
 
 
 @pytest.mark.parametrize("provider", ["tavily", "exa"])

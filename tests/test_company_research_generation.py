@@ -251,6 +251,59 @@ def test_draft_sends_profile_and_evidence_to_configured_gateway() -> None:
     assert len(requests) == 1
 
 
+def test_generation_bounds_history_and_reports_only_included_sources() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        payloads.append(json.loads(body["messages"][1]["content"]))
+        return httpx.Response(
+            200,
+            json={
+                "model": CLOUDFLARE_MODEL,
+                "choices": [{"message": {"content": "Grounded [Source 1]."}}],
+            },
+        )
+
+    evidence = (
+        RetrievedEvidence(
+            "one",
+            "First",
+            "https://example.test/one",
+            "tavily",
+            "2026-01-01",
+            "x" * 12000,
+        ),
+        RetrievedEvidence(
+            "two",
+            "Second",
+            "https://example.test/two",
+            "tavily",
+            "2026-01-01",
+            "omitted",
+        ),
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        generator = _generator(client)
+        generator.answer(
+            "Follow-up",
+            evidence,
+            cloud_approved=True,
+            history=tuple(
+                {"question": str(i), "answer": "y" * 4000} for i in range(7)
+            ),
+        )
+        draft = generator.draft(
+            "Engineer", "Fictional", evidence, {"skills": ["Python"]}
+        )
+    conversation = payloads[0]["conversation"]
+    assert isinstance(conversation, list)
+    assert len(conversation) == 5
+    assert conversation[0]["question"] == "2"
+    assert len(conversation[0]["answer"]) == 3000
+    assert draft.source_ids == ("one",)
+
+
 def test_draft_accepts_edit_instruction_and_current_text() -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)

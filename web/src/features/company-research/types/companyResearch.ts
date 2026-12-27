@@ -44,6 +44,8 @@ export interface CompanyResearchRun {
   conversation: ResearchConversationTurn[]
   draft: ResearchDraft | null
   error?: string | null
+  retryable?: boolean
+  generation_routing?: { cloudflare_model: string | null; openrouter_model: string | null }
   source_ids?: string[]
   profile_fields?: string[]
 }

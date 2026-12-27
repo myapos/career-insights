@@ -355,8 +355,9 @@ def write_report(state: dict[str, Any]) -> None:
         ]
         searches_done = sum(s.get("status") == "completed" for s in searches)
         if session["provider"] == "tavily":
-            credits = f"{searches_done + len(lengths) / 5:.2f}"
-            dollars = f"{(searches_done + len(lengths) / 5) * 0.008:.4f}"
+            billed_credits = searches_done + (len(lengths) + 4) // 5
+            credits = f"{billed_credits:.2f}"
+            dollars = f"{billed_credits * 0.008:.4f}"
         else:
             credits = "n/a"
             dollars = f"{searches_done * 0.007 + len(lengths) * 0.001:.4f}"

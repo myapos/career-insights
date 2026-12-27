@@ -23,7 +23,7 @@ interface AuthSession {
 
 interface CompanyResearchApi {
   session(): Promise<AuthSession>
-  create(jobId: string, csrfToken: string): Promise<CompanyResearchRun>
+  create(jobId: string, csrfToken: string, query?: string): Promise<CompanyResearchRun>
   approveSearch(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
   approveSources(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
   chat(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
@@ -32,18 +32,38 @@ interface CompanyResearchApi {
   retry(runId: string, csrfToken: string): Promise<CompanyResearchRun>
 }
 
+function generationRequest() {
+  let pending: { signature: string; key: string } | undefined
+  return async (path: string, payload: object, csrfToken: string) => {
+    const bytes = new TextEncoder().encode(JSON.stringify([path, payload]))
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    if (!pending || pending.signature !== signature) {
+      pending = { signature, key: crypto.randomUUID() }
+    }
+    const current = pending
+    const result = await postJsonWithCsrf<CompanyResearchRun>(path, payload, csrfToken, {
+      'Idempotency-Key': current.key,
+    })
+    if (pending === current) pending = undefined
+    return result
+  }
+}
+
+const chatRequest = generationRequest()
+const draftRequest = generationRequest()
 const defaultApi: CompanyResearchApi = {
   session: () => get<AuthSession>('/auth/session'),
-  create: (jobId, csrfToken) =>
-    postJsonWithCsrf('/company-research/runs', { job_id: jobId }, csrfToken),
+  create: (jobId, csrfToken, query) =>
+    postJsonWithCsrf('/company-research/runs', { job_id: jobId, ...(query ? { query } : {}) }, csrfToken),
   approveSearch: (runId, payload, csrfToken) =>
     postJsonWithCsrf(`/company-research/runs/${runId}/approve-search`, payload, csrfToken),
   approveSources: (runId, payload, csrfToken) =>
     postJsonWithCsrf(`/company-research/runs/${runId}/approve-sources`, payload, csrfToken),
   chat: (runId, payload, csrfToken) =>
-    postJsonWithCsrf(`/company-research/runs/${runId}/chat`, payload, csrfToken),
+    chatRequest(`/company-research/runs/${runId}/chat`, payload, csrfToken),
   draft: (runId, payload, csrfToken) =>
-    postJsonWithCsrf(`/company-research/runs/${runId}/draft`, payload, csrfToken),
+    draftRequest(`/company-research/runs/${runId}/draft`, payload, csrfToken),
   cancel: (runId, csrfToken) =>
     postJsonWithCsrf(`/company-research/runs/${runId}/cancel`, {}, csrfToken),
   retry: (runId, csrfToken) =>
@@ -55,6 +75,7 @@ export function useCompanyResearch(
   api: CompanyResearchApi = defaultApi,
 ) {
   const run = ref<CompanyResearchRun>()
+  const generationRouting = ref<CompanyResearchRun['generation_routing']>()
   const csrfToken = ref<string>()
   const authenticated = ref(false)
   const workflowLoading = ref(false)
@@ -68,6 +89,7 @@ export function useCompanyResearch(
   const error = ref('')
   const runUnavailable = ref(false)
   const question = ref('')
+  const newQuery = ref('')
   const cloudAnswerConsent = ref(false)
   const selectedSourceIds = ref<string[]>([])
   const selectedProfileFields = ref<string[]>(['skills'])
@@ -129,7 +151,7 @@ export function useCompanyResearch(
   )
 
   function requestError(caught: unknown, fallback: string): string {
-    if (caught instanceof ApiError && caught.status === 404) {
+    if (caught instanceof ApiError && caught.status === 404 && caught.message !== 'No locally reviewed profile is available.') {
       runUnavailable.value = true
       return 'This research run is unavailable or expired. We cannot confirm whether server-side state was cleared; it may have been lost after an API restart or reload. Return to Jobs to start a new run.'
     }
@@ -142,7 +164,7 @@ export function useCompanyResearch(
     event.returnValue = ''
   }
 
-  async function create() {
+  async function create(query?: string) {
     if (!jobId() || workflowLoading.value) return
     workflowLoading.value = true
     error.value = ''
@@ -155,7 +177,10 @@ export function useCompanyResearch(
         return
       }
       csrfToken.value = session.csrf_token
-      run.value = await api.create(jobId(), session.csrf_token)
+      run.value = query
+        ? await api.create(jobId(), session.csrf_token, query)
+        : await api.create(jobId(), session.csrf_token)
+      generationRouting.value = run.value.generation_routing
       selectedSourceIds.value = []
       cloudDraftConsent.value = false
     } catch (caught) {
@@ -163,6 +188,13 @@ export function useCompanyResearch(
     } finally {
       workflowLoading.value = false
     }
+  }
+
+  async function restartSearch() {
+    const query = newQuery.value.trim()
+    if (!query || query.length > 300 || !run.value || !csrfToken.value || loading.value) return
+    await cancel()
+    if (run.value?.status === 'cancelled') await create(query)
   }
 
   async function approveSearch() {
@@ -212,13 +244,16 @@ export function useCompanyResearch(
     chatLoading.value = true
     error.value = ''
     try {
-      run.value = await api.chat(run.value.run_id, {
+      const runId = run.value.run_id
+      const result = await api.chat(runId, {
         question: question.value.trim(),
         provider_approved: true,
         ...(answerInference.provider.value === 'ollama'
           ? { provider: 'ollama', model: answerInference.model.value }
           : {}),
       }, csrfToken.value)
+      if (!run.value || run.value.run_id !== runId || run.value.status === 'cancelled') return
+      run.value = { ...result, draft: run.value.draft }
       question.value = ''
     } catch (caught) {
       error.value = requestError(caught, 'The follow-up failed.')
@@ -233,7 +268,8 @@ export function useCompanyResearch(
     generatingDraft.value = true
     error.value = ''
     try {
-      run.value = await api.draft(run.value.run_id, {
+      const runId = run.value.run_id
+      const result = await api.draft(runId, {
         provider_approved: true,
         ...(draftInference.provider.value === 'ollama'
           ? { provider: 'ollama', model: draftInference.model.value }
@@ -241,6 +277,8 @@ export function useCompanyResearch(
         source_ids: run.value.evidence.map((item) => item.source_id),
         profile_fields: [...selectedProfileFields.value],
       }, csrfToken.value)
+      if (!run.value || run.value.run_id !== runId || run.value.status === 'cancelled') return
+      run.value = { ...result, conversation: run.value.conversation }
       draftText.value = run.value.draft?.text ?? ''
     } catch (caught) {
       error.value = requestError(caught, 'Draft generation failed.')
@@ -265,10 +303,11 @@ export function useCompanyResearch(
     try {
       const instruction = draftInstruction.value.trim()
       draftInstructionHistory.value = [
-        instruction,
         ...draftInstructionHistory.value.filter((item) => item !== instruction),
-      ].slice(0, 20)
-      run.value = await api.draft(run.value.run_id, {
+        instruction,
+      ].slice(-20)
+      const runId = run.value.run_id
+      const result = await api.draft(runId, {
         provider_approved: true,
         ...(draftInference.provider.value === 'ollama'
           ? { provider: 'ollama', model: draftInference.model.value }
@@ -278,6 +317,8 @@ export function useCompanyResearch(
         instruction,
         current_text: draftText.value,
       }, csrfToken.value)
+      if (!run.value || run.value.run_id !== runId || run.value.status === 'cancelled') return
+      run.value = { ...result, conversation: run.value.conversation }
       draftText.value = run.value.draft?.text ?? ''
       draftInstruction.value = ''
     } catch (caught) {
@@ -339,12 +380,12 @@ export function useCompanyResearch(
   })
 
   return {
-    run, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
+    run, generationRouting, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
     selectedSourceIds, allSourcesSelected, someSourcesSelected,
     profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
     cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
     answerInference, draftInference,
     create, approveSearch, approveSources, sendQuestion, requestDraft, editDraft,
-    cancel, retry,
+    cancel, retry, restartSearch,
   }
 }

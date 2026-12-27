@@ -233,6 +233,55 @@ def test_generation_checks_catalog_and_returns_usage() -> None:
     assert result.usage == {"prompt_tokens": 5}
 
 
+@pytest.mark.parametrize("provider", ["openrouter", "cloudflare"])
+def test_generation_rejects_truncated_completion(provider: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": MODEL,
+                            "pricing": {
+                                "prompt": "0",
+                                "completion": "0",
+                                "request": "0",
+                            },
+                        }
+                    ]
+                },
+            )
+        model = CLOUDFLARE_MODEL if provider == "cloudflare" else MODEL
+        return httpx.Response(
+            200,
+            json={
+                "model": model,
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"content": "incomplete"},
+                    }
+                ],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(GenerationUnavailable):
+            generate(
+                OpenRouterSettings("test-key", MODEL, cloud_enabled=True),
+                [{"role": "user", "content": "Hello"}],
+                data_class="company_research",
+                client=client,
+                cloud_approved=True,
+                cloudflare_settings=CloudflareSettings(
+                    "account", "token", True
+                )
+                if provider == "cloudflare"
+                else None,
+            )
+
+
 def test_policy_rejects_personal_data_before_network() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("Network must not be used")

@@ -20,6 +20,7 @@ from careersignal.company_research import (
     CompanyResearchService,
     RunNotFound,
 )
+from careersignal.llm_gateway import CLOUDFLARE_MODEL, CloudflareSettings
 
 Database = Connection[tuple[object, ...]]
 
@@ -157,13 +158,33 @@ def create_company_research_router(
             raise HTTPException(404, "The selected job is unavailable.")
         if not isinstance(title, str) or not isinstance(company, str):
             raise HTTPException(404, "The selected job is unavailable.")
-        return service_getter().create(
+        result = service_getter().create(
             scope=company_research_scope(request),
             job_id=job_id,
             job_title=title,
             company=company,
             query=payload.query,
         )
+        cloudflare = CloudflareSettings(
+            account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+            api_token=os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
+            free_plan_confirmed=os.getenv(
+                "CAREERSIGNAL_CLOUDFLARE_FREE_PLAN_CONFIRMED", ""
+            ).lower()
+            == "true",
+        )
+        openrouter = bool(os.getenv("OPENROUTER_API_KEY", "").strip())
+        model = (
+            os.getenv("CAREERSIGNAL_OPENROUTER_MODEL", "").strip()
+            or "openrouter/free (automatically selected free model)"
+        )
+        result["generation_routing"] = {
+            "cloudflare_model": CLOUDFLARE_MODEL
+            if cloudflare.enabled
+            else None,
+            "openrouter_model": model if openrouter else None,
+        }
+        return result
 
     @router.post("/runs/{run_id}/approve-search")
     def approve_search(
@@ -243,6 +264,7 @@ def create_company_research_router(
         run_id: UUID,
         payload: CompanyResearchChatRequest,
         request: Request,
+        idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
         x_csrf_token: Annotated[
             str | None,
             Header(alias="X-CSRF-Token"),
@@ -251,13 +273,21 @@ def create_company_research_router(
         require_company_research_origin(request)
         require_csrf(request, x_csrf_token)
         try:
-            return service_getter().chat(
-                scope=company_research_scope(request),
+            service = service_getter()
+            scope = company_research_scope(request)
+            return service.generate_once(
+                scope=scope,
                 run_id=run_id,
-                question=payload.question,
-                provider_approved=payload.provider_approved,
-                provider=payload.provider,
-                model=payload.model,
+                key=idempotency_key,
+                payload={"action": "chat", **payload.model_dump()},
+                operation=lambda: service.chat(
+                    scope=scope,
+                    run_id=run_id,
+                    question=payload.question,
+                    provider_approved=payload.provider_approved,
+                    provider=payload.provider,
+                    model=payload.model,
+                ),
             )
         except RunNotFound as error:
             raise HTTPException(404, str(error)) from None
@@ -272,6 +302,7 @@ def create_company_research_router(
         payload: CompanyResearchDraftRequest,
         request: Request,
         database: CandidateReadDatabase,
+        idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
         x_csrf_token: Annotated[
             str | None,
             Header(alias="X-CSRF-Token"),
@@ -305,16 +336,28 @@ def create_company_research_router(
                 "Select at least one locally reviewed profile field.",
             )
         try:
-            return service_getter().approve_draft(
-                scope=company_research_scope(request),
+            service = service_getter()
+            scope = company_research_scope(request)
+            return service.generate_once(
+                scope=scope,
                 run_id=run_id,
-                profile=selected_profile,
-                provider_approved=payload.provider_approved,
-                source_ids=payload.source_ids,
-                instruction=payload.instruction,
-                current_text=payload.current_text,
-                provider=payload.provider,
-                model=payload.model,
+                key=idempotency_key,
+                payload={
+                    "action": "draft",
+                    **payload.model_dump(),
+                    "profile": selected_profile,
+                },
+                operation=lambda: service.approve_draft(
+                    scope=scope,
+                    run_id=run_id,
+                    profile=selected_profile,
+                    provider_approved=payload.provider_approved,
+                    source_ids=payload.source_ids,
+                    instruction=payload.instruction,
+                    current_text=payload.current_text,
+                    provider=payload.provider,
+                    model=payload.model,
+                ),
             )
         except ApprovalRejected as error:
             raise HTTPException(409, str(error)) from None

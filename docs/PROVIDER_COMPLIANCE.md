@@ -27,7 +27,7 @@
 | The Muse                | Planned later; account required                                                      | API terms permit a registered application to display content with link-back; avoid cloning and purge content on termination                                                                                                                                                         |
 | USAJOBS                 | Planned later; account required                                                      | Public data has broad reuse rights, but API credentials are required and coverage is limited to US federal jobs                                                                                                                                                                     |
 | Layoffs.fyi             | Conditional research seed                                                            | Data is offered for editorial, research, and educational use with attribution; no documented public API identified                                                                                                                                                                  |
-| Tavily company research | Original local BYOK clearance was host-restricted; open-web source rights unverified | Source approval, ephemeral page text, private benchmarks, and applicable account terms                                                                                                                                                                                              |
+| Tavily company research | Open-web local BYOK clearance verified (2026-12-26) | Source approval, ephemeral page text, private benchmarks, and applicable account terms |
 | Exa company research    | Open-web local BYOK clearance verified (2026-12-26)                                  | Public-DNS check, per-URL approval before Contents, ephemeral page text, and applicable account terms                                                                                                                                                                               |
 
 ## Rejected providers and data sources
@@ -53,9 +53,9 @@ owner reviewed and accepted the provider terms and source-rights boundaries
 for this limited, local-first use. This sign-off is not legal advice, does not
 grant rights for arbitrary publishers or accounts, and does not authorize
 shared-key resale, multi-tenant redistribution, or public benchmark disclosure.
-This sign-off covered exact-host restricted discovery. The application now
-supports open-web discovery; source-rights clearance for that expanded scope
-remains unverified.
+The original sign-off covered exact-host restricted discovery. The project
+owner subsequently verified source-rights clearance for the expanded open-web
+local BYOK scope, as recorded in [the evaluation](EVALUATION.md).
 
 The original operating controls and current differences are:
 

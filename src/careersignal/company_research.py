@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
-import re
+import secrets
 import threading
 import time
+from _thread import RLock
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import wraps
@@ -118,6 +121,7 @@ class GenerationPort(Protocol):
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        history: tuple[dict[str, str], ...] = (),
         provider: Literal["cloud", "ollama"] = "cloud",
         model: str = "",
     ) -> GeneratedAnswer:
@@ -167,10 +171,11 @@ class NoLiveGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        history: tuple[dict[str, str], ...] = (),
         provider: Literal["cloud", "ollama"] = "cloud",
         model: str = "",
     ) -> GeneratedAnswer:
-        del question, cloud_approved, provider, model
+        del question, cloud_approved, history, provider, model
         if not evidence:
             text = (
                 "No approved source evidence is available. "
@@ -299,6 +304,7 @@ class RunMetadata:
 
     scope: str
     expires_at: float
+    operations: int = 0
 
 
 @dataclass(frozen=True)
@@ -365,8 +371,22 @@ def _serialized(
     def guarded(
         self: CompanyResearchService, /, *args: P.args, **kwargs: P.kwargs
     ) -> R:
-        with self._operation_lock:
-            return method(self, *args, **kwargs)
+        run_id = kwargs.get("run_id")
+        if not isinstance(run_id, UUID):
+            raise TypeError("A run ID is required")
+        with self._lock:
+            lock, users = self._run_locks.get(run_id, (RLock(), 0))
+            self._run_locks[run_id] = (lock, users + 1)
+        try:
+            with lock:
+                return method(self, *args, **kwargs)
+        finally:
+            with self._lock:
+                _, users = self._run_locks[run_id]
+                if users == 1:
+                    del self._run_locks[run_id]
+                else:
+                    self._run_locks[run_id] = (lock, users - 1)
 
     return guarded
 
@@ -405,7 +425,11 @@ class CompanyResearchService:
         self.ttl_seconds = ttl_seconds
         self.max_runs = max_runs
         self._lock = threading.Lock()
-        self._operation_lock = threading.RLock()
+        self._run_locks: dict[UUID, tuple[RLock, int]] = {}
+        self._generation_secret = secrets.token_bytes(32)
+        self._generation_requests: dict[
+            UUID, dict[UUID, tuple[bytes, dict[str, object] | None]]
+        ] = {}
         self._runs: dict[UUID, RunMetadata] = {}
         self._observations: dict[UUID, list[WorkflowObservation]] = {}
         self._correlations: dict[UUID, str] = {}
@@ -551,6 +575,18 @@ class CompanyResearchService:
                         ),
                     }
                 source_ids = [source.source_id for source in sources]
+                if not sources:
+                    return {
+                        **state,
+                        "audit_events": _merge_audit_events(
+                            state, self.search, state["run_id"]
+                        ),
+                        "status": "failed",
+                        "error": (
+                            "No sources were found. Try a different query."
+                        ),
+                        "retryable": False,
+                    }
                 if (
                     len(source_ids) != len(set(source_ids))
                     or any(not source_id for source_id in source_ids)
@@ -708,9 +744,12 @@ class CompanyResearchService:
                 question,
                 evidence,
                 cloud_approved=state.get("cloud_approved", False),
+                history=tuple(state["conversation"][-5:]),
                 provider=state.get("generation_provider", "cloud"),
                 model=state.get("generation_model", ""),
             )
+            if len(generated.text) > 8_000:
+                raise ProviderUnavailable("The generated answer is too long.")
             conversation = list(state["conversation"])
             conversation.append(
                 {
@@ -831,7 +870,7 @@ class CompanyResearchService:
         expired = [
             run_id
             for run_id, metadata in self._runs.items()
-            if metadata.expires_at <= now
+            if metadata.expires_at <= now and run_id not in self._run_locks
         ]
         for run_id in expired:
             del self._runs[run_id]
@@ -841,6 +880,7 @@ class CompanyResearchService:
             self._clear_run_provider_state(run_id)
 
     def _clear_run_provider_state(self, run_id: UUID) -> None:
+        self._generation_requests.pop(run_id, None)
         session_id = str(run_id)
         _clear_provider_session(self.search, session_id)
         _clear_provider_session(self.retriever, session_id)
@@ -850,11 +890,19 @@ class CompanyResearchService:
         with self._lock:
             self._clean_expired(now)
             metadata = self._runs.get(run_id)
+            if metadata is not None and metadata.expires_at <= now:
+                del self._runs[run_id]
+                self._observations.pop(run_id, None)
+                self._correlations.pop(run_id, None)
+                self._checkpointer.delete_thread(str(run_id))
+                self._clear_run_provider_state(run_id)
+                metadata = None
             if metadata is None or metadata.scope != scope:
                 raise RunNotFound("The research run is unavailable.")
             metadata = RunMetadata(
                 scope=scope,
                 expires_at=now + self.ttl_seconds,
+                operations=metadata.operations,
             )
             self._runs[run_id] = metadata
         state = self._graph.get_state(self._config(run_id)).values
@@ -862,7 +910,66 @@ class CompanyResearchService:
             raise RunNotFound("The research run is unavailable.")
         return cast(ResearchState, state)
 
+    def _claim_operation(self, scope: str, run_id: UUID) -> None:
+        with self._lock:
+            metadata = self._runs.get(run_id)
+            if metadata is None or metadata.scope != scope:
+                raise RunNotFound("The research run is unavailable.")
+            if metadata.operations >= 40:
+                raise CompanyResearchError(
+                    "This research run reached its operation limit; "
+                    "start a new run."
+                )
+            self._runs[run_id] = RunMetadata(
+                scope=scope,
+                expires_at=metadata.expires_at,
+                operations=metadata.operations + 1,
+            )
+
     @_serialized
+    def generate_once(
+        self,
+        *,
+        scope: str,
+        run_id: UUID,
+        key: UUID,
+        payload: dict[str, object],
+        operation: Callable[[], dict[str, object]],
+    ) -> dict[str, object]:
+        """Replay a generation result without retaining raw request data."""
+        self._authorize(scope, run_id)
+        fingerprint = hmac.digest(
+            self._generation_secret,
+            json.dumps(
+                payload,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode(),
+            "sha256",
+        )
+        requests = self._generation_requests.setdefault(run_id, {})
+        previous = requests.get(key)
+        if previous is not None:
+            if not hmac.compare_digest(previous[0], fingerprint):
+                raise ApprovalRejected(
+                    "Idempotency key was used for a different request."
+                )
+            if previous[1] is None:
+                raise ApprovalRejected(
+                    "The previous generation outcome is uncertain; "
+                    "start a new run."
+                )
+            return deepcopy(previous[1])
+        if len(requests) >= 40:
+            raise CompanyResearchError(
+                "Generation limit reached; start a new run."
+            )
+        requests[key] = (fingerprint, None)
+        result = operation()
+        requests[key] = (fingerprint, deepcopy(result))
+        return result
+
     def create(
         self,
         *,
@@ -931,6 +1038,7 @@ class CompanyResearchService:
         search_approval_version: int,
     ) -> dict[str, object]:
         state = self._authorize(scope, run_id)
+        self._claim_operation(scope, run_id)
         if (
             state["status"] != "awaiting_search_approval"
             or state["search_hash"] != search_hash
@@ -971,6 +1079,7 @@ class CompanyResearchService:
         source_approval_version: int,
     ) -> dict[str, object]:
         state = self._authorize(scope, run_id)
+        self._claim_operation(scope, run_id)
         if (
             state["status"] != "awaiting_source_approval"
             or state["source_approval_version"] != source_approval_version
@@ -1015,6 +1124,7 @@ class CompanyResearchService:
         run_id: UUID,
     ) -> dict[str, object]:
         state = self._authorize(scope, run_id)
+        self._claim_operation(scope, run_id)
         if state["status"] != "failed" or not state.get("retryable", False):
             raise CompanyResearchError(
                 "The run is not in a retryable failed state."
@@ -1069,6 +1179,11 @@ class CompanyResearchService:
         ):
             raise ApprovalRejected("A valid generation provider is required.")
         state = self._authorize(scope, run_id)
+        if len(state["conversation"]) >= 20:
+            raise CompanyResearchError(
+                "Conversation limit reached; start a new run."
+            )
+        self._claim_operation(scope, run_id)
         if state["status"] != "ready":
             raise CompanyResearchError(
                 "Approved evidence is not ready for a follow-up."
@@ -1099,6 +1214,7 @@ class CompanyResearchService:
         model: str = "",
     ) -> dict[str, object]:
         state = self._authorize(scope, run_id)
+        self._claim_operation(scope, run_id)
         if state["status"] != "ready":
             raise CompanyResearchError(
                 "Evidence is not ready for cover-letter generation."
@@ -1121,7 +1237,6 @@ class CompanyResearchService:
             "generation_provider": provider,
             "generation_model": model,
         }
-        edit_instruction = instruction.strip() if instruction else ""
         current_draft_text = current_text.strip() if current_text else ""
         if instruction or current_text:
             if not instruction or not instruction.strip():
@@ -1163,30 +1278,16 @@ class CompanyResearchService:
             if isinstance(revised_text, str):
                 original = " ".join(current_draft_text.split())
                 revised = " ".join(revised_text.split())
-                wants_shorter = bool(
-                    re.search(
-                        r"\b(short|shorter|concise|brief)\b",
-                        edit_instruction.casefold(),
-                    )
-                )
                 unchanged = revised == original
-                not_short_enough = wants_shorter and len(revised) >= int(
-                    len(original) * 0.95
-                )
-                if unchanged or not_short_enough:
+                if unchanged:
                     rollback_draft = draft_state.get("draft")
                     if isinstance(rollback_draft, dict):
                         self._graph.update_state(
                             self._config(run_id),
                             {"draft": rollback_draft, "error": None},
                         )
-                    if unchanged:
-                        raise ProviderUnavailable(
-                            "The model returned an unchanged draft.",
-                            retryable=True,
-                        )
                     raise ProviderUnavailable(
-                        "The model did not make the draft shorter.",
+                        "The model returned an unchanged draft.",
                         retryable=True,
                     )
         return self.public_state(run_id, scope, resume_result)
@@ -1217,7 +1318,6 @@ class CompanyResearchService:
         self._checkpointer.delete_thread(str(run_id))
         self._clear_run_provider_state(run_id)
 
-    @_serialized
     def clear_scope(self, scope: str) -> None:
         """Clear every active checkpoint owned by a browser session."""
         with self._lock:
@@ -1226,14 +1326,11 @@ class CompanyResearchService:
                 for run_id, metadata in self._runs.items()
                 if metadata.scope == scope
             ]
-            for run_id in run_ids:
-                del self._runs[run_id]
         for run_id in run_ids:
-            with self._lock:
-                self._observations.pop(run_id, None)
-                self._correlations.pop(run_id, None)
-            self._checkpointer.delete_thread(str(run_id))
-            self._clear_run_provider_state(run_id)
+            try:
+                self.clear(scope=scope, run_id=run_id)
+            except RunNotFound:
+                pass
 
     def public_state(
         self,
@@ -1313,4 +1410,5 @@ class CompanyResearchService:
             "conversation": result.get("conversation", []),
             "draft": result.get("draft"),
             "error": result.get("error"),
+            "retryable": bool(result.get("retryable", False)),
         }

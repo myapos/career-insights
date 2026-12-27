@@ -81,6 +81,20 @@ Server-side authorization is required independently of UI state. The workflow
 cannot approve itself or authorize a changed query, source, redirect, or
 candidate evidence set.
 
+Generation endpoints require a per-action UUID idempotency key. A process-local,
+run-scoped cache binds the key to a keyed digest of the approved payload and
+replays completed responses. A failed operation with an uncertain outcome is
+not repeated with that key. The browser reuses the key when retrying the same
+request; changing the request creates a new key. The cache is deleted with
+the run and cannot survive an API restart; it does not provide durable
+exactly-once execution. Requests for distinct runs are serialized separately.
+
+Follow-up requests include at most five previous question-and-answer pairs,
+with each previous question limited to 500 characters and answer to 3,000
+characters in the prompt. Conversation is limited to 20 turns and generated
+answers to 8,000 characters; a run accepts at most 40 workflow operations to
+bound checkpoint growth. Starting another run requires fresh approvals.
+
 Vector storage, embeddings, SSE progress, persistent checkpoints, Langfuse,
 execution debugging, recurring monitoring, saved drafts, and application
 automation remain separate Phase 6 or Phase 7 decisions.

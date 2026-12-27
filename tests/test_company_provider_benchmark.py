@@ -615,6 +615,8 @@ def test_report_distinguishes_rates_and_estimates(
         "| Stripe | tavily | yes | 1/2 | 150 | 1200 | completed |" in output[0]
     )
     assert "estimates" in output[0]
+    assert "2.00" in output[0]
+    assert "0.0160" in output[0]
 
 
 def test_extract_response_rejects_unapproved_urls() -> None:

@@ -8,7 +8,9 @@ import json
 import os
 import socket
 import threading
-from collections.abc import Callable, Mapping
+from _thread import RLock
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypeVar, cast
@@ -136,6 +138,7 @@ class CompanyResearchProvider:
         self._dry_run = dry_run
         self._resolver = resolver
         self._lock = threading.RLock()
+        self._session_locks: dict[str, tuple[RLock, int]] = {}
         self._successes: dict[tuple[str, str], object] = {}
         self._audit_events: dict[str, list[ExternalCallAuditEvent]] = {}
 
@@ -428,52 +431,71 @@ class CompanyResearchProvider:
         target_hosts: tuple[str, ...],
         execute: Callable[[], tuple[T, float | int | None]],
     ) -> T:
-        with self._lock:
+        with self._session_lock(session_id):
             cache_key = (session_id, operation_key)
-            if cache_key in self._successes:
-                self._record(
-                    session_id=session_id,
-                    operation_key=operation_key,
-                    endpoint=endpoint,
-                    target_hosts=target_hosts,
-                    outcome="idempotent_replay",
-                    credits_used=None,
-                )
-                return cast(T, self._successes[cache_key])
-            if self._dry_run:
-                self._record(
-                    session_id=session_id,
-                    operation_key=operation_key,
-                    endpoint=endpoint,
-                    target_hosts=target_hosts,
-                    outcome="dry_run",
-                    credits_used=None,
-                )
-                raise ProviderUnavailable(
-                    "Provider dry-run is enabled; no request was sent."
-                )
+            with self._lock:
+                if cache_key in self._successes:
+                    self._record(
+                        session_id=session_id,
+                        operation_key=operation_key,
+                        endpoint=endpoint,
+                        target_hosts=target_hosts,
+                        outcome="idempotent_replay",
+                        credits_used=None,
+                    )
+                    return cast(T, self._successes[cache_key])
+                if self._dry_run:
+                    self._record(
+                        session_id=session_id,
+                        operation_key=operation_key,
+                        endpoint=endpoint,
+                        target_hosts=target_hosts,
+                        outcome="dry_run",
+                        credits_used=None,
+                    )
+                    raise ProviderUnavailable(
+                        "Provider dry-run is enabled; no request was sent."
+                    )
             try:
                 response, credits_used = execute()
             except ProviderUnavailable:
+                with self._lock:
+                    self._record(
+                        session_id=session_id,
+                        operation_key=operation_key,
+                        endpoint=endpoint,
+                        target_hosts=target_hosts,
+                        outcome="failed",
+                        credits_used=None,
+                    )
+                raise
+            with self._lock:
+                self._successes[cache_key] = response
                 self._record(
                     session_id=session_id,
                     operation_key=operation_key,
                     endpoint=endpoint,
                     target_hosts=target_hosts,
-                    outcome="failed",
-                    credits_used=None,
+                    outcome="succeeded",
+                    credits_used=credits_used,
                 )
-                raise
-            self._successes[cache_key] = response
-            self._record(
-                session_id=session_id,
-                operation_key=operation_key,
-                endpoint=endpoint,
-                target_hosts=target_hosts,
-                outcome="succeeded",
-                credits_used=credits_used,
-            )
             return response
+
+    @contextmanager
+    def _session_lock(self, session_id: str) -> Iterator[None]:
+        with self._lock:
+            lock, users = self._session_locks.get(session_id, (RLock(), 0))
+            self._session_locks[session_id] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._lock:
+                _, users = self._session_locks[session_id]
+                if users == 1:
+                    del self._session_locks[session_id]
+                else:
+                    self._session_locks[session_id] = (lock, users - 1)
 
     def audit_events(self, session_id: str) -> list[dict[str, object]]:
         with self._lock:
@@ -483,12 +505,13 @@ class CompanyResearchProvider:
             ]
 
     def clear_session(self, session_id: str) -> None:
-        with self._lock:
-            self._audit_events.pop(session_id, None)
-            for key in [
-                key for key in self._successes if key[0] == session_id
-            ]:
-                del self._successes[key]
+        with self._session_lock(session_id):
+            with self._lock:
+                self._audit_events.pop(session_id, None)
+                for key in [
+                    key for key in self._successes if key[0] == session_id
+                ]:
+                    del self._successes[key]
 
 
 def configured_company_research_service(

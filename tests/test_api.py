@@ -675,6 +675,7 @@ class ApiFakeGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        history: tuple[dict[str, str], ...] = (),
         provider: Literal["cloud", "ollama"] = "cloud",
         model: str = "",
     ) -> GeneratedAnswer:
@@ -880,11 +881,13 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
             assert evidence_run["status"] == "ready"
             assert evidence_run["evidence"][0]["source_id"] == "api-source-1"
 
+            chat_key = str(uuid4())
             chat = client.post(
                 f"/api/v1/company-research/runs/{run['run_id']}/chat",
                 headers={
                     "Origin": "http://127.0.0.1:5173",
                     "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": chat_key,
                 },
                 json={
                     "question": "What does it build?",
@@ -895,9 +898,24 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
             assert chat.json()["conversation"][0]["answer"].startswith(
                 "API-grounded:"
             )
+            repeated = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/chat",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": chat_key,
+                },
+                json={
+                    "question": "What does it build?",
+                    "provider_approved": True,
+                },
+            )
+            assert repeated.status_code == 200
+            assert repeated.json() == chat.json()
             headers = {
                 "Origin": "http://127.0.0.1:5173",
                 "X-CSRF-Token": csrf_token,
+                "Idempotency-Key": str(uuid4()),
             }
             chat_url = f"/api/v1/company-research/runs/{run['run_id']}/chat"
             invalid = client.post(
@@ -940,6 +958,7 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
                 headers={
                     "Origin": "http://127.0.0.1:5173",
                     "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": str(uuid4()),
                 },
                 json={
                     "provider_approved": True,
@@ -951,6 +970,7 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
             assert draft.json()["draft"]["provider"] == "fictional"
             assert draft.json()["draft"]["profile_fields"] == ["skills"]
 
+            headers["Idempotency-Key"] = str(uuid4())
             local_draft = client.post(
                 f"/api/v1/company-research/runs/{run['run_id']}/draft",
                 headers=headers,
@@ -972,6 +992,7 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
                     headers={
                         "Origin": "http://127.0.0.1:5173",
                         "X-CSRF-Token": csrf_token,
+                        "Idempotency-Key": str(uuid4()),
                     },
                     json={
                         "provider_approved": True,
