@@ -118,6 +118,8 @@ class GenerationPort(Protocol):
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> GeneratedAnswer:
         """Return an answer grounded in retrieved evidence."""
 
@@ -130,6 +132,8 @@ class GenerationPort(Protocol):
         *,
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> DraftPreview:
         """Return an in-session draft preview."""
 
@@ -163,8 +167,10 @@ class NoLiveGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> GeneratedAnswer:
-        del question, cloud_approved
+        del question, cloud_approved, provider, model
         if not evidence:
             text = (
                 "No approved source evidence is available. "
@@ -190,6 +196,8 @@ class NoLiveGeneration:
         *,
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> DraftPreview:
         raise ProviderUnavailable(
             "Cover-letter generation requires explicit model consent "
@@ -217,6 +225,8 @@ class ResearchState(TypedDict, total=False):
     conversation: list[dict[str, str]]
     question: str
     cloud_approved: bool
+    generation_provider: Literal["cloud", "ollama"]
+    generation_model: str
     draft_instruction: str
     draft_current_text: str
     draft: dict[str, object] | None
@@ -698,6 +708,8 @@ class CompanyResearchService:
                 question,
                 evidence,
                 cloud_approved=state.get("cloud_approved", False),
+                provider=state.get("generation_provider", "cloud"),
+                model=state.get("generation_model", ""),
             )
             conversation = list(state["conversation"])
             conversation.append(
@@ -716,7 +728,8 @@ class CompanyResearchService:
             )
             proposal = {
                 "kind": "draft",
-                "provider": "existing_generation_gateway",
+                "provider": state.get("generation_provider", "cloud"),
+                "model": state.get("generation_model", ""),
                 "source_ids": evidence_ids,
                 "profile_fields": state.get("draft_profile_fields", []),
             }
@@ -756,6 +769,8 @@ class CompanyResearchService:
                     profile,
                     instruction=state.get("draft_instruction") or None,
                     current_text=state.get("draft_current_text") or None,
+                    provider=state.get("generation_provider", "cloud"),
+                    model=state.get("generation_model", ""),
                 )
             except CompanyResearchError as error:
                 return {
@@ -1042,11 +1057,17 @@ class CompanyResearchService:
         run_id: UUID,
         question: str,
         provider_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> dict[str, object]:
         if not provider_approved:
             raise ApprovalRejected(
-                "Cloud generation requires per-question approval."
+                "Generation requires per-question approval."
             )
+        if provider not in ("cloud", "ollama") or (
+            provider == "ollama" and not model.strip()
+        ):
+            raise ApprovalRejected("A valid generation provider is required.")
         state = self._authorize(scope, run_id)
         if state["status"] != "ready":
             raise CompanyResearchError(
@@ -1057,6 +1078,8 @@ class CompanyResearchService:
             "action": "chat",
             "question": question,
             "cloud_approved": provider_approved,
+            "generation_provider": provider,
+            "generation_model": model,
         }
         result = self._graph.invoke(chat_state, self._config(run_id))
         return self.public_state(run_id, scope, result)
@@ -1072,6 +1095,8 @@ class CompanyResearchService:
         source_ids: list[str],
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> dict[str, object]:
         state = self._authorize(scope, run_id)
         if state["status"] != "ready":
@@ -1084,11 +1109,17 @@ class CompanyResearchService:
                 "The draft approval must include the provider "
                 "and exact evidence."
             )
+        if provider not in ("cloud", "ollama") or (
+            provider == "ollama" and not model.strip()
+        ):
+            raise ApprovalRejected("A valid generation provider is required.")
         draft_state: ResearchState = {
             **state,
             "action": "draft",
             "draft_instruction": instruction or "",
             "draft_current_text": current_text or "",
+            "generation_provider": provider,
+            "generation_model": model,
         }
         edit_instruction = instruction.strip() if instruction else ""
         current_draft_text = current_text.strip() if current_text else ""

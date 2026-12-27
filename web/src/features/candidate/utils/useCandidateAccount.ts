@@ -2,6 +2,7 @@ import { computed, ref, type Ref } from 'vue'
 import { deleteWithCsrf, get, postWithCsrf, putJsonWithCsrf } from '@/api/client'
 import type { CandidateSeniority } from '@/features/candidate/types/seniority'
 import type { CandidateWorkPolicy } from '@/features/candidate/types/workPolicy'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 type CandidateEmploymentType =
   | ''
@@ -94,6 +95,7 @@ export function useAccountSession(
     try {
       if (removeProfile) await api.deleteProfile(csrfToken)
       else await api.logout(csrfToken)
+      useAiPreference().clearSession()
       session.value = {
         enabled: session.value.enabled,
         authenticated: false,

@@ -55,7 +55,7 @@ function confirmDeletion() {
       <section v-if="session.authenticated" class="session-row">
         <div>
           <h2>Delete profile</h2>
-          <p>This permanently removes your saved details and signs you out. Your Google account stays intact.</p>
+          <p>This permanently removes your saved details and AI preference and signs you out. Your Google account stays intact.</p>
         </div>
         <IconButton
           :icon="Trash2"

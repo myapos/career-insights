@@ -101,7 +101,8 @@ adding new features.
 
 **Outcomes**
 
-- Provider-agnostic LLM gateway with configured Cloudflare Workers AI preferred for assistant search, OpenRouter free-model backup on Cloudflare rate limits, future Ollama support, structured outputs, capability policy, and usage tracking. See [ADR 0022](adr/0022-cloudflare-first-assistant-routing.md).
+- Provider-agnostic LLM gateway with explicitly selected Ollama for assistant search, research answers, and cover-letter previews, or configured Cloudflare Workers AI with OpenRouter free-model backup for selected failures, structured outputs, capability policy, and usage tracking. See [ADR 0022](adr/0022-cloudflare-first-assistant-routing.md) and [ADR 0027](adr/0027-explicit-ollama-assistant-routing.md) and [ADR 0028](adr/0028-ollama-research-generation.md).
+- Account-scoped AI provider/model preference shared by assistants, brought forward from Phase 7; per-capability approval remains separate. See [ADR 0029](adr/0029-shared-ai-preference.md).
 - Assistant-search path: pass question context and the typed filter schema to the consented model. For role matching, send only bounded candidate job titles under explicit consent; validate selected identifiers and apply exact title selections and other filters with deterministic local SQL. Disclose unsupported criteria, model selection, and matching limitations. See [ADR 0024](adr/0024-cloud-title-matching.md).
 - Bounded LangGraph workflows for research/advice where stateful reasoning is justified.
 - Grounded conversational assistant with natural-language job/market queries, contextual follow-ups, references to underlying records, privacy-aware conversation history, and streaming responses.

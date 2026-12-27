@@ -35,6 +35,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -69,7 +70,9 @@ from careersignal.candidate_profile_repository import (
     account_exists,
     create_or_get_account,
     delete_account,
+    get_ai_preference,
     get_profile,
+    save_ai_preference,
     save_profile,
 )
 from careersignal.candidate_skill_catalog import CANDIDATE_SKILL_CATALOG
@@ -88,6 +91,8 @@ from careersignal.llm_gateway import (
     CloudflareSettings,
     GenerationUnavailable,
     OpenRouterSettings,
+    configured_ollama,
+    ollama_capable_models,
     plan_job_search,
 )
 from careersignal.provider_status import ATTRIBUTION, provider_status
@@ -110,6 +115,9 @@ from careersignal.read_models import (
 from careersignal.refresh import RefreshCoordinator, RefreshRun
 
 company_research_http_client = httpx.Client()
+company_research_ollama_client = httpx.Client(
+    follow_redirects=False, trust_env=False
+)
 
 
 async def scheduled_refresh(
@@ -151,6 +159,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         if coordinator:
             await asyncio.to_thread(coordinator.close)
         company_research_http_client.close()
+        company_research_ollama_client.close()
 
 
 app = FastAPI(title="CareerSignal", lifespan=lifespan)
@@ -179,6 +188,7 @@ company_research_service = configured_company_research_service(
     generation=configured_company_research_generation(
         environ=os.environ,
         client=company_research_http_client,
+        ollama_client=company_research_ollama_client,
     ),
 )
 
@@ -421,6 +431,24 @@ class CandidateProfileData(BaseModel):
         return value
 
 
+class AiPreference(BaseModel):
+    """A destination preference, not permission to send data."""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["cloud", "ollama"] = "cloud"
+    model: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def valid_selection(self) -> "AiPreference":
+        if (
+            "\x00" in self.model
+            or (self.provider == "cloud" and self.model != "")
+            or (self.provider == "ollama" and not self.model.strip())
+        ):
+            raise ValueError("Select a valid model for the chosen provider.")
+        return self
+
+
 @app.get("/api/v1/auth/session")
 def auth_session(request: Request, response: Response) -> dict[str, object]:
     """Report sign-in availability and the current same-origin CSRF token."""
@@ -520,6 +548,37 @@ def logout(
 def candidate_profile_skills() -> list[str]:
     """List skills available for explicit candidate profile selection."""
     return list(CANDIDATE_SKILL_CATALOG)
+
+
+@app.get("/api/v1/settings/ai", response_model=AiPreference)
+def ai_preference(
+    request: Request, response: Response, database: CandidateReadDatabase
+) -> AiPreference:
+    disable_response_cache(response)
+    account_id = require_current_account(database, request)
+    preference = get_ai_preference(database, account_id)
+    return (
+        AiPreference.model_validate(preference)
+        if preference
+        else AiPreference()
+    )
+
+
+@app.put("/api/v1/settings/ai", response_model=AiPreference)
+def update_ai_preference(
+    preference: AiPreference,
+    request: Request,
+    response: Response,
+    database: CandidateWriteDatabase,
+    x_csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> AiPreference:
+    disable_response_cache(response)
+    require_csrf(request, x_csrf_token)
+    account_id = require_current_account(database, request)
+    save_ai_preference(
+        database, account_id, preference.provider, preference.model
+    )
+    return preference
 
 
 @app.get(
@@ -911,13 +970,26 @@ def fictional_candidate_skill_investment(
 
 
 class AssistantSearchRequest(BaseModel):
-    """One explicitly approved cloud search and its recent question context."""
+    """One explicitly approved search and its recent question context."""
 
     model_config = ConfigDict(extra="forbid")
     questions: list[str] = Field(min_length=1, max_length=5)
-    cloud_approved: Literal[True]
+    cloud_approved: bool
     title_cloud_approved: bool = False
+    provider: Literal["cloud", "ollama"] = "cloud"
+    local_approved: bool = False
+    model: str = Field(default="", max_length=200)
     dry_run: bool = False
+
+    @model_validator(mode="after")
+    def approved_provider(self) -> "AssistantSearchRequest":
+        if self.provider == "cloud" and not self.cloud_approved:
+            raise ValueError("Cloud AI requires consent")
+        if self.provider == "ollama" and (
+            not self.local_approved or not self.model.strip()
+        ):
+            raise ValueError("Ollama requires consent and a model")
+        return self
 
     @field_validator("questions")
     @classmethod
@@ -961,8 +1033,32 @@ _assistant_safe_errors = frozenset(
         "rate-limited; wait and retry.",
         "Cloudflare Workers AI was rate-limited; OpenRouter backup could not "
         "complete the search.",
+        "Ollama configuration is invalid or missing",
+        "Ollama is unavailable or returned an invalid response",
+        "Select an installed Ollama model",
+        "Ollama could not complete the search; check model tool support",
     }
 )
+
+
+@app.get("/api/v1/assistant/ollama/models")
+def assistant_ollama_models(
+    capability: Literal["tools", "completion"] = "tools",
+) -> dict[str, list[str] | int]:
+    """List installed models reporting the requested capability."""
+    try:
+        settings = configured_ollama(os.environ)
+        with httpx.Client(follow_redirects=False, trust_env=False) as client:
+            models, unverified, installed = ollama_capable_models(
+                settings, client=client, capability=capability
+            )
+            return {
+                "models": models,
+                "unverified_count": unverified,
+                "installed_count": installed,
+            }
+    except GenerationUnavailable as error:
+        raise HTTPException(503, str(error)) from None
 
 
 @app.post("/api/v1/assistant/search")
@@ -992,13 +1088,19 @@ def assistant_search(
         return {
             "dry_run": True,
             "provider": (
-                "cloudflare_workers_ai"
+                "ollama"
+                if payload.provider == "ollama"
+                else "cloudflare_workers_ai"
                 if cloudflare_settings.enabled
                 else "openrouter"
             ),
         }
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not key and not cloudflare_settings.enabled:
+    if (
+        payload.provider == "cloud"
+        and not key
+        and not cloudflare_settings.enabled
+    ):
         raise HTTPException(503, "OpenRouter API key is not configured")
     with _assistant_lock:
         now = time.monotonic()
@@ -1016,7 +1118,14 @@ def assistant_search(
         cloud_enabled=True,
     )
     try:
-        with httpx.Client(follow_redirects=False) as client:
+        ollama = (
+            configured_ollama(os.environ, payload.model)
+            if payload.provider == "ollama"
+            else None
+        )
+        with httpx.Client(
+            follow_redirects=False, trust_env=ollama is None
+        ) as client:
             return search_jobs(
                 SearchContext(
                     questions=payload.questions,
@@ -1025,6 +1134,7 @@ def assistant_search(
                     settings=settings,
                     cloudflare=cloudflare_settings,
                     client=client,
+                    ollama=ollama,
                 ),
                 SearchDependencies(
                     read_database=read_database,

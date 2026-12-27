@@ -9,6 +9,7 @@ Read the current phase in `docs/STATUS.md`, the relevant roadmap outcomes, and a
 
 Identify the owning module, inputs, outcome, and consistency boundary before editing. Keep Python use cases callable without FastAPI. Use repository ports at actual persistence boundaries and scope transactions to the data that must change together. Test operations directly for domain behavior and through PostgreSQL or HTTP when those boundaries are under test.
 
+- Read and apply every relevant specialized skill before implementing, including its conventions for secondary, loading, and error-state controls. Verify the rendered behavior against those conventions rather than assuming an existing control follows them.
 - Share one ingestion operation across CLI, API, and scheduler. Keep provider I/O in adapters and persistence behind repository ports.
 - Use migrations as the PostgreSQL contract. Phase 1 uses local PostgreSQL, Studio, and fictional seed data.
 - Preserve source observations and reversible merge evidence. Apply provider retention, attribution, and quota rules before publishing results.

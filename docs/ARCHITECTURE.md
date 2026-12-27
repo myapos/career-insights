@@ -23,7 +23,7 @@ flowchart LR
   Q --> J[Documented job APIs and RSS]
   Q --> P
   A -. opt-in .-> L[LLM gateway]
-  L -. future .-> O[Ollama]
+  L -. explicit selection .-> O[Ollama]
   L -. explicit consent; backup after Cloudflare rate limit .-> X[OpenRouter]
   L -. explicit consent; preferred when configured .-> CF[Cloudflare Workers AI]
   A -. traces .-> F[Langfuse - later]
@@ -145,7 +145,12 @@ PostgreSQL is the persistence contract. Application code uses repository ports a
 
 ## 10. LLM gateway and assistant search
 
-The gateway separates generation and embeddings and routes by declared capabilities. Its policy includes local-only data classes, explicit cloud opt-in, validated structured output, timeouts, retries, usage accounting, and no-provider fallbacks. For assistant search, configured Cloudflare Workers AI is preferred and OpenRouter is the rate-limit backup; users without Cloudflare configuration continue to use OpenRouter. Ollama remains a future option. Sensitive prompts are denied external routing unless a user-approved policy allows the specific operation. See [ADR 0022](adr/0022-cloudflare-first-assistant-routing.md).
+The gateway separates generation and embeddings and routes by declared capabilities. Its policy includes local-only data classes, explicit cloud opt-in, validated structured output, timeouts, retries, usage accounting, and no-provider fallbacks. Assistant search, research answers, and cover-letter previews can explicitly select Ollama without cloud fallback; each capability has its own approval. For cloud searches, configured Cloudflare Workers AI is preferred and OpenRouter is the backup for rate limits or missing tool calls. Sensitive prompts are denied external routing unless a user-approved policy allows the specific operation. See [ADR 0022](adr/0022-cloudflare-first-assistant-routing.md) and [ADR 0027](adr/0027-explicit-ollama-assistant-routing.md) and [ADR 0028](adr/0028-ollama-research-generation.md).
+
+The UI loads a shared, account-scoped provider/model preference from PostgreSQL.
+Signed-out sessions use the cloud default. Preference loading failures block
+assistant requests; selection never replaces per-capability consent. See
+[ADR 0029](adr/0029-shared-ai-preference.md).
 
 On a filter-plan cache miss, the assistant sends question context and the typed
 filter schema to the model.
@@ -255,9 +260,10 @@ sequenceDiagram
 
 The assistant-search routing order is:
 
-1. Use the configured Cloudflare Workers AI model when the search has explicit cloud consent and the operator has confirmed the Workers Free/no-billing-method condition.
-2. If Cloudflare returns a rate limit or omits the required tool call, use an eligible OpenRouter free model when configured and the request's data classification permits external processing.
-3. Otherwise return a typed provider-unavailable result; never bypass privacy policy or silently select a paid model. Future local Ollama routing requires its own configuration and capability checks.
+1. If Ollama is selected, use the configured server and selected installed model, with explicit server-sharing approval. Never fall back to cloud. Tool-call support is validated by the request and its response, not guaranteed by the model catalog.
+2. For cloud selection, use the configured Cloudflare Workers AI model when the search has explicit cloud consent and the operator has confirmed the Workers Free/no-billing-method condition.
+3. If Cloudflare returns a rate limit or omits the required tool call, use an eligible OpenRouter free model when configured and the request's data classification permits external processing.
+4. Otherwise return a typed provider-unavailable result; never bypass privacy policy or silently select a paid model.
 
 Model IDs and free-tier status are configuration discovered or verified at operation time, not assumptions embedded in business logic. Routing records the selected provider/model, fallback reason where applicable, latency, validation result, and usage metadata without logging sensitive prompt content. Generation and embedding fallback policies remain separate because a model suitable for text generation may not supply compatible embeddings.
 

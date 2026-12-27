@@ -1,11 +1,76 @@
 // @vitest-environment jsdom
 import { createApp, nextTick } from 'vue'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '@/api/client'
 import JobAssistant from '@/features/assistant/JobAssistant.vue'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 describe('job assistant panel', () => {
+  beforeEach(() => {
+    const state = useAiPreference()
+    state.preference.value = { provider: 'cloud', model: '' }
+    state.ready.value = true
+    state.loading.value = false
+    state.error.value = ''
+  })
   afterEach(() => vi.restoreAllMocks())
+
+  it('should copy the example search', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(JobAssistant)
+    app.mount(host)
+    try {
+      host.querySelector<HTMLButtonElement>('[aria-label="Open job search assistant"]')!.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Copy example search"]')!.click()
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('Find remote Python jobs in USA'))
+    } finally {
+      app.unmount()
+      host.remove()
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('should use the saved Ollama model and approve the local search', async () => {
+    useAiPreference().preference.value = { provider: 'ollama', model: 'fixture' }
+    const post = vi.spyOn(api, 'postJson').mockResolvedValue({
+      filters: { query: '', role_search: false, title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      role_matching: null, jobs: [], total: 0, provider: 'ollama', model: 'fixture',
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(JobAssistant)
+    app.mount(host)
+    try {
+      host.querySelector<HTMLButtonElement>('[aria-label="Open job search assistant"]')!.click()
+      await nextTick()
+      expect(host.querySelector('a[href="/account#ai-provider"]')).not.toBeNull()
+      expect(host.textContent).toContain('AI setting: Ollama / fixture')
+      expect(host.textContent).toContain('Change in Settings')
+      expect(host.querySelector('select')).toBeNull()
+      expect(host.textContent).toContain('the configured Ollama server')
+      const question = host.querySelector<HTMLTextAreaElement>('textarea')!
+      question.value = 'Python jobs'
+      question.dispatchEvent(new Event('input', { bubbles: true }))
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Search jobs"]')!.click()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+      expect(post.mock.calls[0][1]).toMatchObject({
+        provider: 'ollama', model: 'fixture', local_approved: true, cloud_approved: false,
+      })
+      await vi.waitFor(() => expect(host.textContent).toContain('ollama / fixture'))
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
 
   it('should submit on Enter and preserve Shift+Enter for a newline', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
@@ -75,21 +140,36 @@ describe('job assistant panel', () => {
       field.dispatchEvent(new Event('input', { bubbles: true }))
       host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
       await nextTick()
+      expect(host.querySelector('[aria-label="Retry search"]')).toBeNull()
       host.querySelector<HTMLButtonElement>('[aria-label="Search jobs"]')!.click()
       await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe('Provider unavailable'))
       expect(field.value).toBe('Python jobs')
-      const retry = Array.from(host.querySelectorAll('button'))
-        .find((button) => button.textContent?.trim() === 'Retry search')
-      expect(retry).toBeDefined()
-      retry!.click()
+      const retry = host.querySelector<HTMLButtonElement>('[aria-label="Retry search"]')!
+      expect(host.querySelector('[aria-label="Search jobs"]')).toBeNull()
+      expect(retry.classList.contains('plain')).toBe(true)
+      expect(retry.querySelector('svg')).not.toBeNull()
+      expect(retry.textContent?.trim()).toBe('')
+      expect(retry.parentElement?.querySelector('.tooltip')?.textContent).toContain('Retry search')
+      field.value = ' '
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(retry.disabled).toBe(true)
+      field.value = 'Python jobs'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      await nextTick()
+      expect(retry.disabled).toBe(true)
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      await nextTick()
+      retry.click()
       await vi.waitFor(() => expect(host.textContent).toContain('0 matching stored listings'))
       expect(post).toHaveBeenCalledTimes(2)
       expect(post.mock.calls[0][2]?.['Idempotency-Key']).not.toBe(
         post.mock.calls[1][2]?.['Idempotency-Key'],
       )
       expect(field.value).toBe('')
-      expect(Array.from(host.querySelectorAll('button'))
-        .some((button) => button.textContent?.trim() === 'Retry search')).toBe(false)
+      expect(host.querySelector('[aria-label="Retry search"]')).toBeNull()
+      expect(host.querySelector('[aria-label="Search jobs"]')).not.toBeNull()
     } finally {
       app.unmount()
       host.remove()
@@ -172,18 +252,22 @@ describe('job assistant panel', () => {
       host.querySelector<HTMLButtonElement>('[aria-label="Open job search assistant"]')!.click()
       await nextTick()
       expect(host.textContent).toContain('configured cloud AI provider')
-      expect(host.textContent).toContain('another provider when needed')
+      expect(host.textContent).toContain('Cloud may use a backup')
       const question = host.querySelector<HTMLTextAreaElement>('textarea')!
+      const results = host.querySelector<HTMLElement>('[aria-label="Job search results"]')!
       const search = host.querySelector<HTMLButtonElement>('[aria-label="Search jobs"]')!
       const clear = host.querySelector<HTMLButtonElement>('[aria-label="Clear conversation"]')!
       const consents = host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')
       const consent = consents[0]
       expect(consents).toHaveLength(1)
-      expect(search.closest('.actions')).toBe(clear.closest('.actions'))
-      expect(search.closest('.icon-control')?.nextElementSibling).toBe(clear.closest('.icon-control'))
+      expect(search.closest('.assistant-input-footer')).not.toBeNull()
+      expect(search.closest('.icon-control')?.closest('.assistant-input-footer')?.textContent)
+        .toContain('Press Enter to search')
+      expect(clear.closest('.actions')).not.toBeNull()
       expect(clear.classList.contains('delete-action')).toBe(true)
       expect(search.disabled).toBe(true)
       expect(clear.disabled).toBe(true)
+      expect(results.hasAttribute('tabindex')).toBe(false)
       expect(document.activeElement).toBe(question)
       question.value = 'Remote Python jobs'
       question.dispatchEvent(new Event('input'))
@@ -192,6 +276,7 @@ describe('job assistant panel', () => {
       expect(search.disabled).toBe(false)
       search.click()
       await vi.waitFor(() => expect(host.textContent).toContain('1 matching stored listings'))
+      expect(results.tabIndex).toBe(0)
       expect(consent.checked).toBe(true)
       expect(post.mock.calls[0][1]).toMatchObject({
         cloud_approved: true,
@@ -212,6 +297,7 @@ describe('job assistant panel', () => {
       clear.click()
       await nextTick()
       expect(host.textContent).not.toContain('Engineer at Example')
+      expect(results.hasAttribute('tabindex')).toBe(false)
       expect(clear.disabled).toBe(true)
       expect(consent.checked).toBe(true)
       question.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))

@@ -48,6 +48,37 @@ def account_exists(database: Database, account_id: UUID) -> bool:
     return row is not None
 
 
+def get_ai_preference(
+    database: Database, account_id: UUID
+) -> dict[str, object] | None:
+    """Return the account's inference preference, if set."""
+    with database.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            "SELECT provider, model FROM careersignal.ai_preferences "
+            "WHERE account_id = %s",
+            (account_id,),
+        )
+        row = cursor.fetchone()
+    return dict(row) if row is not None else None
+
+
+def save_ai_preference(
+    database: Database, account_id: UUID, provider: str, model: str
+) -> None:
+    """Save the preference without storing approval or credentials."""
+    database.execute(
+        """
+        INSERT INTO careersignal.ai_preferences (account_id, provider, model)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (account_id) DO UPDATE SET
+            provider = EXCLUDED.provider,
+            model = EXCLUDED.model,
+            updated_at = now()
+        """,
+        (account_id, provider, model),
+    )
+
+
 def get_profile(
     database: Database, account_id: UUID
 ) -> dict[str, object] | None:

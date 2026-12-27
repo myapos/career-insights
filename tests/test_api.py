@@ -4,7 +4,7 @@ import os
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -18,7 +18,9 @@ from careersignal.candidate_profile_repository import (
     account_exists,
     create_or_get_account,
     delete_account,
+    get_ai_preference,
     get_profile,
+    save_ai_preference,
     save_profile,
 )
 from careersignal.company_research import (
@@ -673,12 +675,14 @@ class ApiFakeGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> GeneratedAnswer:
         assert cloud_approved
         return GeneratedAnswer(
             text=f"API-grounded: {question} ({len(evidence)} sources)",
-            provider="fictional",
-            model="fixture",
+            provider="ollama" if provider == "ollama" else "fictional",
+            model=model if provider == "ollama" else "fixture",
         )
 
     def draft(
@@ -690,6 +694,8 @@ class ApiFakeGeneration:
         *,
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> DraftPreview:
         del evidence
         del profile
@@ -698,8 +704,8 @@ class ApiFakeGeneration:
             text = f"{current_text} Revised {instruction}."
         return DraftPreview(
             text=text,
-            provider="fictional",
-            model="fixture",
+            provider="ollama" if provider == "ollama" else "fictional",
+            model=model if provider == "ollama" else "fixture",
             source_ids=("api-source-1",),
             profile_fields=("skills",),
         )
@@ -889,6 +895,45 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
             assert chat.json()["conversation"][0]["answer"].startswith(
                 "API-grounded:"
             )
+            headers = {
+                "Origin": "http://127.0.0.1:5173",
+                "X-CSRF-Token": csrf_token,
+            }
+            chat_url = f"/api/v1/company-research/runs/{run['run_id']}/chat"
+            invalid = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": True,
+                    "provider": "ollama",
+                },
+            )
+            assert invalid.status_code == 422
+            denied = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": False,
+                    "provider": "ollama",
+                    "model": "fixture",
+                },
+            )
+            assert denied.status_code == 422
+            local = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": True,
+                    "provider": "ollama",
+                    "model": "fixture",
+                },
+            )
+            assert local.status_code == 200
+            assert local.json()["conversation"][-1]["provider"] == "ollama"
+            assert local.json()["conversation"][-1]["model"] == "fixture"
 
             draft = client.post(
                 f"/api/v1/company-research/runs/{run['run_id']}/draft",
@@ -906,7 +951,21 @@ def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
             assert draft.json()["draft"]["provider"] == "fictional"
             assert draft.json()["draft"]["profile_fields"] == ["skills"]
 
-            current_text = draft.json()["draft"]["text"]
+            local_draft = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                headers=headers,
+                json={
+                    "provider_approved": True,
+                    "provider": "ollama",
+                    "model": "fixture",
+                    "source_ids": ["api-source-1"],
+                    "profile_fields": ["skills"],
+                },
+            )
+            assert local_draft.status_code == 200
+            assert local_draft.json()["draft"]["provider"] == "ollama"
+            assert local_draft.json()["draft"]["model"] == "fixture"
+            current_text = local_draft.json()["draft"]["text"]
             for instruction in ("first edit", "second edit"):
                 edit = client.post(
                     f"/api/v1/company-research/runs/{run['run_id']}/draft",
@@ -966,12 +1025,26 @@ def test_candidate_profile_repository_roundtrip() -> None:
         account_id = create_or_get_account(connection, subject)
         assert create_or_get_account(connection, subject) == account_id
         assert account_exists(connection, account_id)
+        other_id = create_or_get_account(connection, f"other-{subject}")
+        assert get_ai_preference(connection, account_id) is None
+        save_ai_preference(connection, account_id, "ollama", "fixture")
+        assert get_ai_preference(connection, account_id) == {
+            "provider": "ollama",
+            "model": "fixture",
+        }
+        assert get_ai_preference(connection, other_id) is None
+        save_ai_preference(connection, account_id, "cloud", "")
+        assert get_ai_preference(connection, account_id) == {
+            "provider": "cloud",
+            "model": "",
+        }
         assert save_profile(connection, account_id, profile) == profile
         updated = {**profile, "goals": "Explore data platforms"}
         assert save_profile(connection, account_id, updated) == updated
         assert get_profile(connection, account_id) == updated
         delete_account(connection, account_id)
         assert not account_exists(connection, account_id)
+        assert get_ai_preference(connection, account_id) is None
         connection.rollback()
 
 
@@ -1022,6 +1095,30 @@ def test_candidate_profile_http_roundtrip_with_test_database(
             session = client.get("/api/v1/auth/session").json()
             assert session["authenticated"] is True
             csrf_token = session["csrf_token"]
+
+            ai_url = "/api/v1/settings/ai"
+            assert client.get(ai_url).json() == {
+                "provider": "cloud",
+                "model": "",
+            }
+            preference = {"provider": "ollama", "model": "fixture"}
+            assert client.put(ai_url, json=preference).status_code == 403
+            assert (
+                client.put(
+                    ai_url,
+                    json={"provider": "ollama", "model": ""},
+                    headers={"X-CSRF-Token": csrf_token},
+                ).status_code
+                == 422
+            )
+            saved_ai = client.put(
+                ai_url,
+                json=preference,
+                headers={"X-CSRF-Token": csrf_token},
+            )
+            assert saved_ai.status_code == 200
+            assert saved_ai.headers["cache-control"] == "no-store"
+            assert client.get(ai_url).json() == preference
 
             empty_profile = client.get("/api/v1/candidate/profile")
             assert empty_profile.status_code == 200

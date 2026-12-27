@@ -1,8 +1,15 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import { useCompanyResearch } from '@/features/company-research/utils/useCompanyResearch'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 describe('useCompanyResearch', () => {
+  beforeEach(() => {
+    const state = useAiPreference()
+    state.preference.value = { provider: 'cloud', model: '' }
+    state.ready.value = true
+    state.loading.value = false
+  })
   it('should select only current sources and reflect partial selections', () => {
     const research = useCompanyResearch(() => 'job-1')
     expect(research.allSourcesSelected.value).toBe(false)
@@ -278,6 +285,70 @@ describe('useCompanyResearch', () => {
     expect(research.error.value).toContain('unavailable')
     expect(research.error.value).toContain('cannot confirm')
     expect(research.run.value?.status).toBe('failed')
+    expect(research.loading.value).toBe(false)
+  })
+
+  it('should track chat and draft processing independently', async () => {
+    let finishChat!: (value: object) => void
+    let finishDraft!: (value: object) => void
+    const api = {
+      session: vi.fn().mockResolvedValue({
+        enabled: true, authenticated: true, csrf_token: 'csrf-token',
+      }),
+      create: vi.fn().mockResolvedValue({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [], evidence: [{ source_id: 'one', title: 'Source', url: 'https://example.test',
+          provider: 'tavily', retrieved_at: '2026-01-01', excerpt: 'Evidence' }],
+        conversation: [], draft: {
+          text: 'Draft', provider: 'cloud', model: 'fixture',
+          source_ids: ['one'], profile_fields: ['skills'],
+        },
+      }),
+      approveSearch: vi.fn(),
+      approveSources: vi.fn(),
+      chat: vi.fn().mockReturnValue(new Promise((resolve) => { finishChat = resolve })),
+      draft: vi.fn().mockReturnValue(new Promise((resolve) => { finishDraft = resolve })),
+      cancel: vi.fn(),
+      retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.question.value = 'What does this company do?'
+    research.cloudAnswerConsent.value = true
+    research.cloudDraftConsent.value = true
+    research.draftText.value = 'Draft'
+    research.draftInstruction.value = 'Make it shorter.'
+
+    const chatPending = research.sendQuestion()
+    expect(research.chatLoading.value).toBe(true)
+    expect(research.draftLoading.value).toBe(false)
+
+    const draftPending = research.editDraft()
+    expect(research.chatLoading.value).toBe(true)
+    expect(research.draftLoading.value).toBe(true)
+    expect(research.loading.value).toBe(true)
+
+    finishChat({
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [
+        { question: 'What does this company do?', answer: 'It does work.', provider: 'cloud', model: 'fixture' },
+      ], draft: {
+        text: 'Draft', provider: 'cloud', model: 'fixture',
+        source_ids: ['one'], profile_fields: ['skills'],
+      },
+    })
+    await chatPending
+    expect(research.chatLoading.value).toBe(false)
+    expect(research.draftLoading.value).toBe(true)
+
+    finishDraft({
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [], draft: {
+        text: 'Short draft', provider: 'cloud', model: 'fixture',
+        source_ids: ['one'], profile_fields: ['skills'],
+      },
+    })
+    await draftPending
     expect(research.loading.value).toBe(false)
   })
 

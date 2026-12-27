@@ -36,10 +36,11 @@ Documentation work in this phase includes:
 - Business statistics and matching scores must be reproducible and explainable.
 - Add structured logs and correlation IDs without logging CV content, secrets, or unnecessary job descriptions.
 - Document a material architectural decision in `docs/adr/` before coupling code to it.
+- Prefer aligning icon actions inline with their related text or controls; allow wrapping on narrow screens while preserving accessible labels and visible focus.
 
 ## Change workflow
 
-Read the task-specific project skill for [implementation](docs/skills/careersignal-implementation/SKILL.md), [testing](docs/skills/careersignal-testing/SKILL.md), or [code review](docs/skills/careersignal-review/SKILL.md) when doing that work.
+Before changing code, read and apply the [implementation skill](docs/skills/careersignal-implementation/SKILL.md) and all relevant specialized skills, including their UI conventions for loading, error, and retry states. Also read the [testing skill](docs/skills/careersignal-testing/SKILL.md) when testing and the [review skill](docs/skills/careersignal-review/SKILL.md) when reviewing. Existing skill guidance is a requirement, not an optional suggestion.
 
 Fix confirmed, in-scope bugs during code review by default. Honor explicit read-only review requests.
 

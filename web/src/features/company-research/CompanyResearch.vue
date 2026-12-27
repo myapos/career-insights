@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ClipboardCopy, FileSearch, FileText, RotateCw, Search, Send, Trash2 } from '@lucide/vue'
+import { Copy, FileSearch, FileText, RotateCw, Search, Send, Trash2 } from '@lucide/vue'
 import IconButton from '@/shared/IconButton.vue'
 import AssistantInput from '@/shared/AssistantInput.vue'
 import ResearchText from '@/features/company-research/ResearchText.vue'
@@ -9,17 +9,24 @@ import { listingText, safeLink } from '@/shared/utils/display'
 
 const props = defineProps<{ jobId: string }>()
 const {
-  run, authenticated, loading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
+  run, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
   selectedSourceIds, allSourcesSelected, someSourcesSelected,
   profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
   cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
+  answerInference, draftInference,
   approveSearch, approveSources, sendQuestion, requestDraft, editDraft, cancel, retry,
 } = useCompanyResearch(() => props.jobId)
+const { provider: answerProvider, model: answerModel, ready: aiReady, modelsLoading: answerModelsLoading,
+  settingsError, loadSettings } = answerInference
+const { provider: draftProvider } = draftInference
 
 const copyText = computed(() => draftText.value)
 const questionHistory = computed(() => run.value?.conversation.map((turn) => turn.question) ?? [])
 async function copyDraft() {
   await navigator.clipboard.writeText(copyText.value)
+}
+async function copyQuestion(question: string) {
+  await navigator.clipboard.writeText(question)
 }
 </script>
 
@@ -124,33 +131,42 @@ async function copyDraft() {
             <small v-if="turn.provider && turn.provider !== 'not_configured'">
               Generated with {{ turn.provider }} · {{ turn.model }}
             </small>
-            <ResearchText :text="turn.answer" />
+            <ResearchText :text="turn.answer" citations />
           </div>
           <form @submit.prevent="sendQuestion">
             <label for="research-question">Ask about the evidence</label>
             <p id="research-question-hint" class="question-hint">
-              Try “What does this company do?” or “What recent developments are mentioned?”
-              Cloudflare Workers AI is tried first when configured; otherwise OpenRouter's
-              free-model routing is used. If Cloudflare is rate-limited, OpenRouter may be used.
+              Try “What does this company do?”
+              <IconButton :icon="Copy" label="Copy sample question: What does this company do?" plain hide-tooltip @click="copyQuestion('What does this company do?')" />
+              or “What recent developments are mentioned?”
+              <IconButton :icon="Copy" label="Copy sample question: What recent developments are mentioned?" plain hide-tooltip @click="copyQuestion('What recent developments are mentioned?')" />.
               Your question and approved source excerpts are sent to the selected provider.
+              Cloudflare Workers AI is tried first when configured, with OpenRouter as a rate-limit backup.
+              Ollama never falls back to cloud. The configured server must be trusted.
               Candidate profile data is not included.
             </p>
+            <p v-if="aiReady">AI setting: {{ answerProvider === 'ollama' ? `Ollama / ${answerModel}` : 'Cloud' }}. <a href="/account#ai-provider">Change in Settings</a>.</p>
+            <p v-if="!aiReady && answerModelsLoading" role="status">Loading AI settings…</p>
+            <p v-if="settingsError" role="alert">{{ settingsError }} <IconButton :icon="RotateCw" label="Retry AI settings" plain :disabled="answerModelsLoading" @click="loadSettings" /></p>
             <label class="cloud-consent">
-              <input v-model="cloudAnswerConsent" type="checkbox">
-              Allow cloud generation for company research
+              <input v-model="cloudAnswerConsent" type="checkbox" :disabled="chatLoading">
+              Allow {{ answerProvider === 'ollama' ? 'the configured Ollama server' : 'cloud generation' }} for company research
             </label>
             <small>Consent stays enabled until you uncheck it or leave this page.</small>
             <AssistantInput
               id="research-question"
               v-model="question"
               :history="questionHistory"
-              :disabled="loading || !canChat"
+              :disabled="chatLoading || !canChat"
               :rows="3"
               describedby="research-question-hint"
               action="ask"
               @submit="sendQuestion"
-            />
-            <IconButton :icon="Send" label="Ask about the evidence" type="submit" plain :disabled="loading || !canChat || !cloudAnswerConsent || !question.trim()" />
+            >
+              <template #action>
+                <IconButton :icon="Send" label="Ask about the evidence" type="submit" plain :disabled="chatLoading || !aiReady || answerModelsLoading || !canChat || !cloudAnswerConsent || !question.trim() || (answerProvider === 'ollama' && !answerModel)" />
+              </template>
+            </AssistantInput>
           </form>
         </section>
 
@@ -159,7 +175,7 @@ async function copyDraft() {
           <p v-if="!authenticated" role="note">
             Sign in and save a reviewed candidate profile before generating a draft.
           </p>
-          <fieldset v-else :disabled="loading">
+          <fieldset v-else :disabled="draftLoading">
             <legend>Reviewed evidence to share</legend>
             <label>
               <input v-model="allProfileFieldsSelected" :indeterminate.prop="someProfileFieldsSelected" type="checkbox">
@@ -171,22 +187,23 @@ async function copyDraft() {
             </label>
           </fieldset>
           <div v-if="authenticated" class="draft-consent">
-            <h3>Cloud consent</h3>
+            <h3>Generation approval</h3>
+            <p v-if="aiReady">AI setting: {{ answerProvider === 'ollama' ? `Ollama / ${answerModel}` : 'Cloud' }}. <a href="/account#ai-provider">Change in Settings</a>.</p>
             <div class="draft-consent-row">
               <label class="cloud-consent">
-                <input v-model="cloudDraftConsent" type="checkbox" :disabled="loading">
-                Allow cloud generation for this cover-letter preview
+                <input v-model="cloudDraftConsent" type="checkbox" :disabled="draftLoading">
+                Allow {{ draftProvider === 'ollama' ? 'the configured Ollama server' : 'cloud generation' }} for this cover-letter preview
               </label>
               <IconButton
                 :icon="FileText"
                 label="Create draft preview"
                 plain
-                :disabled="loading || !canDraft"
+                :disabled="draftLoading || !canDraft"
                 @click="requestDraft"
               />
               <IconButton
                 v-if="run.draft"
-                :icon="ClipboardCopy"
+                :icon="Copy"
                 label="Copy preview"
                 plain
                 :disabled="!copyText"
@@ -194,7 +211,7 @@ async function copyDraft() {
               />
             </div>
             <small class="draft-consent-hint">
-              Only the checked reviewed fields and approved company evidence will be sent.
+              Only the checked reviewed fields and approved company evidence will be sent to the selected provider. Ollama never falls back to cloud; use a trusted server and locally served model.
             </small>
           </div>
           <p v-if="generatingDraft" role="status" class="draft-status">
@@ -213,15 +230,18 @@ async function copyDraft() {
               id="draft-instruction"
               v-model="draftInstruction"
               :history="draftInstructionHistory"
-              :disabled="loading"
+              :disabled="draftLoading"
               :rows="3"
               describedby="draft-instruction-hint"
               action="send"
               history-label="instructions"
               @submit="editDraft"
-            />
+            >
+              <template #action>
+                <IconButton :icon="Send" label="Send draft instruction" type="submit" plain :disabled="draftLoading || !canEditDraft" />
+              </template>
+            </AssistantInput>
             <small id="draft-instruction-hint">Edits the latest preview without adding or removing factual claims unless you explicitly ask.</small>
-            <IconButton :icon="Send" label="Send draft instruction" type="submit" plain :disabled="loading || !canEditDraft" />
             <p v-if="editingDraft" role="status" class="draft-edit-status">Applying instruction…</p>
           </form>
         </section>
@@ -294,12 +314,23 @@ textarea { box-sizing: border-box; width: 100%; font: inherit; color: var(--text
 }
 .draft-consent h3 { font-size: .9rem; margin: 0 0 .5rem; }
 .draft-consent-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
   gap: 0 .35rem;
 }
-.draft-consent-row label { max-width: 100%; }
+.draft-consent-row .cloud-consent {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.draft-consent-row .cloud-consent input {
+  flex: 0 0 auto;
+  margin-top: .35rem;
+}
+.draft-consent-row > .icon-control {
+  margin-top: -.35rem;
+}
 .draft-consent-hint {
   display: block;
   margin: .15rem 0 .75rem;

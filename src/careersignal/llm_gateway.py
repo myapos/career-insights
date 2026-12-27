@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -63,6 +67,125 @@ class CloudflareSettings:
             and self.api_token
             and self.free_plan_confirmed
         )
+
+
+@dataclass(frozen=True)
+class OllamaSettings:
+    """Operator-configured trusted Ollama server and selected model."""
+
+    base_url: str
+    model: str = ""
+    timeout: float = 120
+
+
+def configured_ollama(
+    environ: Mapping[str, str], model: str = ""
+) -> OllamaSettings:
+    """Validate server-side configuration without contacting the server."""
+    base_url = environ.get("CAREERSIGNAL_OLLAMA_BASE_URL", "").strip()
+    try:
+        parsed = urlsplit(base_url)
+        timeout = float(
+            environ.get("CAREERSIGNAL_OLLAMA_TIMEOUT_SECONDS", "120")
+        )
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or not math.isfinite(timeout)
+            or not 0 < timeout <= 600
+        ):
+            raise ValueError
+        # Accessing port also validates malformed port numbers.
+        _ = parsed.port
+    except ValueError as error:
+        raise GenerationUnavailable(
+            "Ollama configuration is invalid or missing", provider="ollama"
+        ) from error
+    return OllamaSettings(base_url.rstrip("/"), model, timeout)
+
+
+def ollama_models(
+    settings: OllamaSettings, *, client: httpx.Client
+) -> list[str]:
+    """Discover installed models without downloading or starting one."""
+    try:
+        response = client.get(
+            f"{settings.base_url}/api/tags", timeout=settings.timeout
+        )
+        response.raise_for_status()
+        body: Any = response.json()
+        models = body.get("models") if isinstance(body, dict) else None
+        if not isinstance(models, list):
+            raise ValueError("Invalid catalog")
+        names: list[str] = []
+        for item in models:
+            name = item.get("name") if isinstance(item, dict) else None
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or len(name) > 200
+                or "\x00" in name
+            ):
+                raise ValueError("Invalid catalog")
+            names.append(name)
+        return sorted(set(names))
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        raise GenerationUnavailable(
+            "Ollama is unavailable or returned an invalid response",
+            provider="ollama",
+        ) from error
+
+
+def ollama_tool_models(
+    settings: OllamaSettings, *, client: httpx.Client
+) -> tuple[list[str], int, int]:
+    """Return tool-capable models and unknown/installed counts."""
+    return ollama_capable_models(settings, client=client, capability="tools")
+
+
+def ollama_capable_models(
+    settings: OllamaSettings,
+    *,
+    client: httpx.Client,
+    capability: Literal["tools", "completion"],
+) -> tuple[list[str], int, int]:
+    """Discover models with an explicitly reported capability."""
+    names = ollama_models(settings, client=client)
+
+    def supports_capability(name: str) -> bool | None:
+        try:
+            response = client.post(
+                f"{settings.base_url}/api/show",
+                json={"model": name},
+                timeout=min(settings.timeout, 5),
+            )
+            response.raise_for_status()
+            body: Any = response.json()
+            capabilities = (
+                body.get("capabilities") if isinstance(body, dict) else None
+            )
+            if not isinstance(capabilities, list) or not all(
+                isinstance(capability, str) for capability in capabilities
+            ):
+                return None
+            return capability in capabilities
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
+    if not names:
+        return [], 0, 0
+    with ThreadPoolExecutor(max_workers=min(5, len(names))) as executor:
+        support = list(executor.map(supports_capability, names))
+    return (
+        [name for name, result in zip(names, support, strict=True) if result],
+        support.count(None),
+        len(names),
+    )
 
 
 @dataclass(frozen=True)
@@ -656,8 +779,13 @@ def plan_job_search(
     cloudflare_settings: CloudflareSettings | None = None,
     cloud_approved: bool = False,
     titles: list[str] | None = None,
+    ollama_settings: OllamaSettings | None = None,
 ) -> ToolResult:
     """Prefer configured Cloudflare; use OpenRouter after Cloudflare limits."""
+    if ollama_settings is not None:
+        return _plan_ollama_job_search(
+            ollama_settings, questions, client=client, titles=titles
+        )
     if titles is not None and not cloud_approved:
         raise GenerationUnavailable(
             "Cloud job-title matching requires consent"
@@ -722,6 +850,67 @@ def plan_job_search(
     )
 
 
+def _plan_ollama_job_search(
+    settings: OllamaSettings,
+    questions: list[str],
+    *,
+    client: httpx.Client,
+    titles: list[str] | None,
+) -> ToolResult:
+    if not settings.model or settings.model not in ollama_models(
+        settings, client=client
+    ):
+        raise GenerationUnavailable(
+            "Select an installed Ollama model", provider="ollama"
+        )
+    body = (
+        _search_request_body(questions, settings.model)
+        if titles is None
+        else _title_request_body(questions, titles, settings.model)
+    )
+    body.pop("tool_choice", None)
+    body.pop("max_tokens", None)
+    body["stream"] = False
+    body["options"] = {"num_predict": 1600}
+    try:
+        response = client.post(
+            f"{settings.base_url}/api/chat",
+            json=body,
+            timeout=settings.timeout,
+        )
+        response.raise_for_status()
+        result: Any = response.json()
+        message = result.get("message") if isinstance(result, dict) else None
+        calls = (
+            message.get("tool_calls") if isinstance(message, dict) else None
+        )
+        if (
+            not isinstance(result, dict)
+            or result.get("model") != settings.model
+            or not isinstance(calls, list)
+            or len(calls) != 1
+        ):
+            raise ValueError("Invalid tool call")
+        call = calls[0]
+        function = call.get("function") if isinstance(call, dict) else None
+        if (
+            not isinstance(function, dict)
+            or function.get("name")
+            != ("search_jobs" if titles is None else "select_job_titles")
+            or not isinstance(function.get("arguments"), dict)
+        ):
+            raise ValueError("Invalid tool call")
+        arguments = json.dumps(function["arguments"], ensure_ascii=False)
+        if len(arguments) > 4000:
+            raise ValueError("Tool arguments too large")
+        return ToolResult(arguments, settings.model, provider="ollama")
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        raise GenerationUnavailable(
+            "Ollama could not complete the search; check model tool support",
+            provider="ollama",
+        ) from error
+
+
 def generate(
     settings: OpenRouterSettings,
     messages: list[dict[str, str]],
@@ -730,12 +919,18 @@ def generate(
     client: httpx.Client,
     cloudflare_settings: CloudflareSettings | None = None,
     cloud_approved: bool = False,
+    ollama_settings: OllamaSettings | None = None,
+    local_approved: bool = False,
 ) -> GenerationResult:
     """Generate text after verifying policy, model capabilities, and price.
 
     The caller owns consent and message construction. No prompts, keys, or
     provider response bodies are included in errors or logs.
     """
+    if ollama_settings is not None:
+        if not local_approved:
+            raise GenerationUnavailable("Ollama generation requires approval")
+        return _generate_ollama(ollama_settings, messages, client=client)
     if (data_class == "company_research" and not cloud_approved) or (
         data_class == "personal" and not settings.personal_data_allowed
     ):
@@ -773,6 +968,49 @@ def generate(
             if error.reason != "rate_limit" or not openrouter_available:
                 raise
     return generate_openrouter()
+
+
+def _generate_ollama(
+    settings: OllamaSettings,
+    messages: list[dict[str, str]],
+    *,
+    client: httpx.Client,
+) -> GenerationResult:
+    if not settings.model or settings.model not in ollama_models(
+        settings, client=client
+    ):
+        raise GenerationUnavailable(
+            "Select an installed Ollama model", provider="ollama"
+        )
+    try:
+        response = client.post(
+            f"{settings.base_url}/api/chat",
+            json={
+                "model": settings.model,
+                "messages": messages,
+                "stream": False,
+                "options": {"num_predict": 800},
+            },
+            timeout=settings.timeout,
+        )
+        response.raise_for_status()
+        body: Any = response.json()
+        message = body.get("message") if isinstance(body, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if (
+            not isinstance(body, dict)
+            or body.get("model") != settings.model
+            or body.get("error")
+            or not isinstance(content, str)
+            or not content.strip()
+        ):
+            raise ValueError("Invalid Ollama answer")
+        return GenerationResult(content, "ollama", settings.model, {})
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        raise GenerationUnavailable(
+            "Ollama could not complete generation; check the model and server",
+            provider="ollama",
+        ) from error
 
 
 def _generate_openrouter(

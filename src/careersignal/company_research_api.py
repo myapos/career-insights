@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from psycopg import Connection
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from careersignal.candidate_auth import (
     GoogleAuthSettings,
@@ -61,15 +61,26 @@ class CompanyResearchSourceApproval(BaseModel):
     source_approval_version: int = Field(ge=1, le=2**31 - 1)
 
 
-class CompanyResearchChatRequest(BaseModel):
+class GenerationApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_approved: Literal[True]
+    provider: Literal["cloud", "ollama"] = "cloud"
+    model: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def valid_selection(self) -> "GenerationApproval":
+        if self.provider == "ollama" and (
+            not self.model.strip() or "\x00" in self.model
+        ):
+            raise ValueError("Select an Ollama model")
+        return self
+
+
+class CompanyResearchChatRequest(GenerationApproval):
     question: str = Field(min_length=1, max_length=500)
 
 
-class CompanyResearchDraftRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    provider_approved: Literal[True]
+class CompanyResearchDraftRequest(GenerationApproval):
     source_ids: list[str] = Field(min_length=0, max_length=20)
     instruction: str | None = Field(default=None, min_length=1, max_length=500)
     current_text: str | None = Field(
@@ -245,6 +256,8 @@ def create_company_research_router(
                 run_id=run_id,
                 question=payload.question,
                 provider_approved=payload.provider_approved,
+                provider=payload.provider,
+                model=payload.model,
             )
         except RunNotFound as error:
             raise HTTPException(404, str(error)) from None
@@ -300,6 +313,8 @@ def create_company_research_router(
                 source_ids=payload.source_ids,
                 instruction=payload.instruction,
                 current_text=payload.current_text,
+                provider=payload.provider,
+                model=payload.model,
             )
         except ApprovalRejected as error:
             raise HTTPException(409, str(error)) from None

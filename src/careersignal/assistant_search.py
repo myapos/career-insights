@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from careersignal import assistant_cache
 from careersignal.llm_gateway import (
     CloudflareSettings,
+    OllamaSettings,
     OpenRouterSettings,
     ToolResult,
 )
@@ -112,6 +113,7 @@ class Planner(Protocol):
         cloudflare_settings: CloudflareSettings | None = None,
         cloud_approved: bool = False,
         titles: list[str] | None = None,
+        ollama_settings: OllamaSettings | None = None,
     ) -> ToolResult: ...
 
 
@@ -155,6 +157,7 @@ class SearchContext:
     settings: OpenRouterSettings
     cloudflare: CloudflareSettings
     client: httpx.Client
+    ollama: OllamaSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -170,21 +173,19 @@ def interpret_filters(
     context: SearchContext, dependencies: SearchDependencies
 ) -> FilterPlan:
     """Obtain, validate, and cache the model's proposed filters."""
-    if not context.cloud_approved:
+    if context.ollama is None and not context.cloud_approved:
         raise CloudConsentRequired
     key = assistant_cache.cache_key(
-        context.questions, None, context.settings, context.cloudflare
+        context.questions,
+        None,
+        context.settings,
+        context.cloudflare,
+        context.ollama,
     )
     entry = assistant_cache.get(assistant_cache.plan_cache, key)
     cached = entry is not None
     if entry is None:
-        plan = dependencies.plan(
-            context.settings,
-            context.questions,
-            client=context.client,
-            cloudflare_settings=context.cloudflare,
-            cloud_approved=context.cloud_approved,
-        )
+        plan = _plan(context, dependencies)
         filters = AssistantSearchFilters.model_validate_json(plan.arguments)
     else:
         filters = AssistantSearchFilters.model_validate_json(
@@ -194,7 +195,11 @@ def interpret_filters(
         filters.title_terms or filters.role_family
     ):
         raise ValueError("Inconsistent role proposal")
-    if filters.role_search and not context.title_cloud_approved:
+    if (
+        filters.role_search
+        and context.ollama is None
+        and not context.title_cloud_approved
+    ):
         raise TitleConsentRequired
     if entry is None:
         entry = assistant_cache.PlanCacheEntry(
@@ -245,27 +250,24 @@ def select_titles(
     titles: list[str], context: SearchContext, dependencies: SearchDependencies
 ) -> tuple[list[str], list[dict[str, str | bool | None]]]:
     """Select and aggregate validated titles across sequential batches."""
-    if not context.cloud_approved:
+    if context.ollama is None and not context.cloud_approved:
         raise CloudConsentRequired
-    if not context.title_cloud_approved:
+    if context.ollama is None and not context.title_cloud_approved:
         raise TitleConsentRequired
     selected_titles: list[str] = []
     models: list[dict[str, str | bool | None]] = []
     for batch in title_batches(titles):
         key = assistant_cache.cache_key(
-            context.questions, batch, context.settings, context.cloudflare
+            context.questions,
+            batch,
+            context.settings,
+            context.cloudflare,
+            context.ollama,
         )
         entry = assistant_cache.get(assistant_cache.title_cache, key)
         cached = entry is not None
         if entry is None:
-            selection = dependencies.plan(
-                context.settings,
-                context.questions,
-                client=context.client,
-                cloudflare_settings=context.cloudflare,
-                cloud_approved=context.cloud_approved,
-                titles=batch,
-            )
+            selection = _plan(context, dependencies, batch)
             indices = AssistantTitleSelection.model_validate_json(
                 selection.arguments
             ).selected
@@ -291,6 +293,48 @@ def select_titles(
             }
         )
     return selected_titles, models
+
+
+def _plan(
+    context: SearchContext,
+    dependencies: SearchDependencies,
+    titles: list[str] | None = None,
+) -> ToolResult:
+    if context.ollama is not None and titles is None:
+        return dependencies.plan(
+            context.settings,
+            context.questions,
+            client=context.client,
+            cloudflare_settings=context.cloudflare,
+            cloud_approved=context.cloud_approved,
+            ollama_settings=context.ollama,
+        )
+    if context.ollama is not None:
+        return dependencies.plan(
+            context.settings,
+            context.questions,
+            client=context.client,
+            cloudflare_settings=context.cloudflare,
+            cloud_approved=context.cloud_approved,
+            titles=titles,
+            ollama_settings=context.ollama,
+        )
+    if titles is None:
+        return dependencies.plan(
+            context.settings,
+            context.questions,
+            client=context.client,
+            cloudflare_settings=context.cloudflare,
+            cloud_approved=context.cloud_approved,
+        )
+    return dependencies.plan(
+        context.settings,
+        context.questions,
+        client=context.client,
+        cloudflare_settings=context.cloudflare,
+        cloud_approved=context.cloud_approved,
+        titles=titles,
+    )
 
 
 def query_current_jobs(

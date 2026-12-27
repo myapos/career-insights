@@ -51,14 +51,22 @@ details > summary {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .disclosure-reveal[open]::details-content {
+  details[open]::details-content {
     animation: disclosure-reveal 180ms ease-out;
   }
 
   @supports not selector(::details-content) {
-    .disclosure-reveal[open] > :not(summary) {
+    details[open] > :not(summary) {
       animation: disclosure-reveal 180ms ease-out;
     }
+  }
+
+  .dropdown-reveal:not([popover]) {
+    animation: disclosure-reveal 180ms ease-out;
+  }
+
+  .dropdown-reveal:popover-open {
+    animation: disclosure-reveal 180ms ease-out;
   }
 
   @keyframes disclosure-reveal {

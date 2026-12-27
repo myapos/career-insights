@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from typing import Literal
 from uuid import UUID, uuid4
 
 import pytest
@@ -65,6 +66,8 @@ class FakeGeneration:
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> GeneratedAnswer:
         assert cloud_approved
         return GeneratedAnswer(
@@ -82,6 +85,8 @@ class FakeGeneration:
         *,
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> DraftPreview:
         text = f"Dear {company}, I am interested in {job_title}."
         if instruction and "fail" in instruction.casefold():

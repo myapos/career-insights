@@ -19,8 +19,10 @@ from careersignal import api, assistant_cache, assistant_search, read_models
 from careersignal.llm_gateway import (
     CloudflareSettings,
     GenerationUnavailable,
+    OllamaSettings,
     OpenRouterSettings,
     ToolResult,
+    plan_job_search,
 )
 from careersignal.read_models import JobFilters
 
@@ -84,6 +86,114 @@ def test_search_uses_validated_filters_and_prevents_replay(
     assert repeated.value.status_code == 409
 
 
+def test_ollama_search_requires_local_approval_and_never_requires_cloud(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "CAREERSIGNAL_OLLAMA_BASE_URL", "http://ollama.test:11434"
+    )
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.setattr(api, "read_database", lambda: iter([object()]))
+    monkeypatch.setattr(api, "count_current_jobs", lambda *_args: 0)
+    monkeypatch.setattr(api, "current_jobs", lambda *_args, **_kw: [])
+    captured: list[object] = []
+
+    def planner(*_args: object, **kwargs: object) -> ToolResult:
+        captured.append(kwargs["ollama_settings"])
+        assert kwargs["cloud_approved"] is False
+        return ToolResult(
+            '{"role_search":false}', "fixture", provider="ollama"
+        )
+
+    monkeypatch.setattr(api, "plan_job_search", planner)
+    with pytest.raises(ValidationError):
+        api.AssistantSearchRequest(
+            questions=["jobs"],
+            cloud_approved=False,
+            provider="ollama",
+            model="fixture",
+        )
+    payload = api.AssistantSearchRequest(
+        questions=["jobs"],
+        cloud_approved=False,
+        provider="ollama",
+        model="fixture",
+        local_approved=True,
+    )
+    result = api.assistant_search(payload, request(), uuid4())
+    assert result["provider"] == "ollama"
+    assert isinstance(captured[0], OllamaSettings)
+    assert captured[0].model == "fixture"
+
+
+def test_ollama_search_validates_tool_results_and_matches_titles() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "ollama.test"
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture"}]})
+        body = json.loads(request.content)
+        tool = body["tools"][0]["function"]["name"]
+        arguments: dict[str, object] = (
+            {"role_search": True}
+            if tool == "search_jobs"
+            else {"selected": [0]}
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "fixture",
+                "message": {
+                    "tool_calls": [
+                        {"function": {"name": tool, "arguments": arguments}}
+                    ]
+                },
+            },
+        )
+
+    def database() -> Iterator[Any]:
+        yield object()
+
+    def count(_database: Any, filters: JobFilters) -> int:
+        assert filters.selected_titles == ["engineer"]
+        return 1
+
+    dependencies = assistant_search.SearchDependencies(
+        read_database=database,
+        candidate_titles=lambda *_args, **_kwargs: ["engineer", "designer"],
+        count_jobs=count,
+        current_jobs=lambda *_args, **_kwargs: [],
+        plan=plan_job_search,
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = assistant_search.search_jobs(
+            assistant_search.SearchContext(
+                questions=["engineering jobs"],
+                cloud_approved=False,
+                title_cloud_approved=False,
+                settings=OpenRouterSettings("cloud-key", "", True),
+                cloudflare=CloudflareSettings("", ""),
+                client=client,
+                ollama=OllamaSettings("http://ollama.test", "fixture"),
+            ),
+            dependencies,
+        )
+    assert result["total"] == 1
+    assert result["provider"] == "ollama"
+    assert result["role_matching"] == {
+        "candidate_count": 2,
+        "selected_titles": ["engineer"],
+        "models": [
+            {
+                "provider": "ollama",
+                "model": "fixture",
+                "fallback_reason": None,
+                "cached": False,
+            }
+        ],
+    }
+
+
 @pytest.mark.parametrize("role_search", [False, True])
 def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
     events: list[str] = []
@@ -99,6 +209,7 @@ def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
         cloudflare_settings: CloudflareSettings | None = None,
         cloud_approved: bool = False,
         titles: list[str] | None = None,
+        ollama_settings: OllamaSettings | None = None,
     ) -> ToolResult:
         if titles is None:
             events.append("interpret")
@@ -171,6 +282,7 @@ def test_extracted_title_selection_requires_consent() -> None:
         cloudflare_settings: CloudflareSettings | None = None,
         cloud_approved: bool = False,
         titles: list[str] | None = None,
+        ollama_settings: OllamaSettings | None = None,
     ) -> ToolResult:
         raise AssertionError("Model must not be called without consent")
 

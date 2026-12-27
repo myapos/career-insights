@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from typing import Literal
 
 import httpx
 
@@ -19,6 +20,7 @@ from careersignal.llm_gateway import (
     CloudflareSettings,
     GenerationUnavailable,
     OpenRouterSettings,
+    configured_ollama,
     generate,
 )
 
@@ -45,10 +47,14 @@ class CompanyResearchGenerationAdapter(GenerationPort):
         *,
         client: httpx.Client,
         cloudflare_settings: CloudflareSettings,
+        ollama_environ: Mapping[str, str] | None = None,
+        ollama_client: httpx.Client | None = None,
     ) -> None:
         self._settings = settings
         self._client = client
         self._cloudflare_settings = cloudflare_settings
+        self._ollama_environ = ollama_environ or {}
+        self._ollama_client = ollama_client or client
 
     def answer(
         self,
@@ -56,6 +62,8 @@ class CompanyResearchGenerationAdapter(GenerationPort):
         evidence: tuple[RetrievedEvidence, ...],
         *,
         cloud_approved: bool,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> GeneratedAnswer:
         if not cloud_approved:
             raise ProviderUnavailable(
@@ -111,9 +119,19 @@ class CompanyResearchGenerationAdapter(GenerationPort):
                 self._settings,
                 messages,
                 data_class="company_research",
-                client=self._client,
+                client=(
+                    self._ollama_client
+                    if provider == "ollama"
+                    else self._client
+                ),
                 cloudflare_settings=self._cloudflare_settings,
                 cloud_approved=cloud_approved,
+                ollama_settings=(
+                    configured_ollama(self._ollama_environ, model)
+                    if provider == "ollama"
+                    else None
+                ),
+                local_approved=provider == "ollama" and cloud_approved,
             )
         except GenerationUnavailable as error:
             raise ProviderUnavailable(str(error), retryable=True) from error
@@ -139,6 +157,8 @@ class CompanyResearchGenerationAdapter(GenerationPort):
         *,
         instruction: str | None = None,
         current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
     ) -> DraftPreview:
         if not job_title.strip() or not company.strip():
             raise ProviderUnavailable("The selected job details are invalid.")
@@ -228,9 +248,19 @@ class CompanyResearchGenerationAdapter(GenerationPort):
                 ),
                 messages,
                 data_class="personal",
-                client=self._client,
+                client=(
+                    self._ollama_client
+                    if provider == "ollama"
+                    else self._client
+                ),
                 cloudflare_settings=self._cloudflare_settings,
                 cloud_approved=True,
+                ollama_settings=(
+                    configured_ollama(self._ollama_environ, model)
+                    if provider == "ollama"
+                    else None
+                ),
+                local_approved=provider == "ollama",
             )
         except GenerationUnavailable as error:
             raise ProviderUnavailable(str(error), retryable=True) from error
@@ -251,6 +281,7 @@ def configured_company_research_generation(
     *,
     environ: Mapping[str, str],
     client: httpx.Client,
+    ollama_client: httpx.Client | None = None,
 ) -> CompanyResearchGenerationAdapter:
     """Configure generation without making a provider request."""
     api_key = environ.get("OPENROUTER_API_KEY", "").strip()
@@ -273,4 +304,6 @@ def configured_company_research_generation(
         ),
         client=client,
         cloudflare_settings=cloudflare_settings,
+        ollama_environ=environ,
+        ollama_client=ollama_client,
     )

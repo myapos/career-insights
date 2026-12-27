@@ -11,6 +11,7 @@ from typing import TypeVar
 from careersignal.llm_gateway import (
     CLOUDFLARE_MODEL,
     CloudflareSettings,
+    OllamaSettings,
     OpenRouterSettings,
 )
 
@@ -57,6 +58,7 @@ def cache_key(
     titles: list[str] | None,
     settings: OpenRouterSettings,
     cloudflare: CloudflareSettings,
+    ollama: OllamaSettings | None = None,
 ) -> bytes:
     """Key a plan or title batch without retaining its raw inputs."""
     data = json.dumps(
@@ -70,6 +72,9 @@ def cache_key(
             cloudflare.api_token,
             cloudflare.free_plan_confirmed,
             CLOUDFLARE_MODEL,
+            (ollama.base_url, ollama.model, ollama.timeout)
+            if ollama
+            else None,
         ],
         ensure_ascii=True,
         separators=(",", ":"),

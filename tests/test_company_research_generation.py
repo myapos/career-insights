@@ -46,6 +46,111 @@ def _generator(client: httpx.Client) -> CompanyResearchGenerationAdapter:
     )
 
 
+def test_ollama_answer_draft_and_edit_use_only_local_server() -> None:
+    payloads: list[dict[str, object]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "ollama.test"
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture"}]})
+        assert request.url.path == "/api/chat"
+        body = json.loads(request.content)
+        payload = json.loads(body["messages"][1]["content"])
+        payloads.append(payload)
+        text = (
+            "The company builds tools [Source 1]."
+            if "question" in payload
+            else "Dear Fictional Labs, I use Python."
+        )
+        return httpx.Response(
+            200, json={"model": "fixture", "message": {"content": text}}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        generator = CompanyResearchGenerationAdapter(
+            OpenRouterSettings("cloud-key", "", cloud_enabled=True),
+            client=client,
+            cloudflare_settings=CloudflareSettings("account", "token", True),
+            ollama_environ={
+                "CAREERSIGNAL_OLLAMA_BASE_URL": "http://ollama.test"
+            },
+        )
+        with pytest.raises(ProviderUnavailable, match="approval"):
+            generator.answer(
+                "Question",
+                EVIDENCE,
+                cloud_approved=False,
+                provider="ollama",
+                model="fixture",
+            )
+        answer = generator.answer(
+            "Question",
+            EVIDENCE,
+            cloud_approved=True,
+            provider="ollama",
+            model="fixture",
+        )
+        draft = generator.draft(
+            "Engineer",
+            "Fictional Labs",
+            EVIDENCE,
+            {"skills": ["Python"]},
+            provider="ollama",
+            model="fixture",
+        )
+        edited = generator.draft(
+            "Engineer",
+            "Fictional Labs",
+            EVIDENCE,
+            {"skills": ["Python"]},
+            instruction="Shorten",
+            current_text=draft.text,
+            provider="ollama",
+            model="fixture",
+        )
+    assert answer.provider == draft.provider == edited.provider == "ollama"
+    assert answer.model == "fixture"
+    assert "reviewed_profile" not in payloads[0]
+    assert payloads[1]["reviewed_profile"] == {"skills": ["Python"]}
+    assert payloads[2]["current_text"] == draft.text
+    assert payloads[2]["edit_instruction"] == "Shorten"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "malformed", "bad_model"])
+def test_ollama_generation_failure_does_not_fallback(failure: str) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "ollama.test"
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture"}]})
+        if failure == "timeout":
+            raise httpx.ReadTimeout("secret", request=request)
+        if failure == "malformed":
+            return httpx.Response(200, text="secret")
+        return httpx.Response(
+            200, json={"model": "other", "message": {"content": "secret"}}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        generator = CompanyResearchGenerationAdapter(
+            OpenRouterSettings("cloud-key", "", cloud_enabled=True),
+            client=client,
+            cloudflare_settings=CloudflareSettings("account", "token", True),
+            ollama_environ={
+                "CAREERSIGNAL_OLLAMA_BASE_URL": "http://ollama.test"
+            },
+        )
+        with pytest.raises(ProviderUnavailable) as error:
+            generator.draft(
+                "Engineer",
+                "Fictional Labs",
+                EVIDENCE,
+                {"skills": ["Python"]},
+                provider="ollama",
+                model="fixture",
+            )
+    assert "secret" not in str(error.value)
+
+
 def test_company_answer_uses_cloudflare_and_validates_citations() -> None:
     requests: list[httpx.Request] = []
 

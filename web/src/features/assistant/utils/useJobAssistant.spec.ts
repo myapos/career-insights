@@ -1,10 +1,39 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '@/api/client'
 import { useJobAssistant } from '@/features/assistant/utils/useJobAssistant'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 describe('job assistant', () => {
+  beforeEach(() => {
+    const state = useAiPreference()
+    state.preference.value = { provider: 'cloud', model: '' }
+    state.ready.value = true
+    state.loading.value = false
+  })
   afterEach(() => vi.restoreAllMocks())
+
+  it('should use the shared Ollama preference and require fresh local consent', async () => {
+    const post = vi.spyOn(api, 'postJson').mockResolvedValue({
+      filters: { query: '', skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      jobs: [], total: 0, provider: 'ollama', model: 'fixture',
+    })
+    const state = useJobAssistant()
+    state.consent.value = true
+    useAiPreference().preference.value = { provider: 'ollama', model: 'fixture' }
+    expect(state.consent.value).toBe(false)
+    state.question.value = 'Python jobs'
+    await state.search()
+    expect(post).not.toHaveBeenCalled()
+    state.consent.value = true
+    await state.search()
+    expect(post).toHaveBeenCalledWith('/assistant/search', {
+      questions: ['Python jobs'], provider: 'ollama', model: 'fixture',
+      local_approved: true, cloud_approved: false,
+    }, { 'Idempotency-Key': expect.any(String) })
+    useAiPreference().preference.value = { provider: 'cloud', model: '' }
+    expect(state.consent.value).toBe(false)
+  })
 
   it('should require consent and send recent questions with an idempotency key', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({

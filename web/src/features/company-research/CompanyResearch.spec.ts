@@ -1,11 +1,103 @@
 // @vitest-environment jsdom
 import { createApp, nextTick } from 'vue'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CompanyResearch from '@/features/company-research/CompanyResearch.vue'
 import * as api from '@/api/client'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 describe('company research page', () => {
+  beforeEach(() => {
+    const state = useAiPreference()
+    state.preference.value = { provider: 'cloud', model: '' }
+    state.ready.value = true
+    state.loading.value = false
+    state.error.value = ''
+  })
   afterEach(() => vi.restoreAllMocks())
+
+  it('should copy each sample evidence question', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    vi.spyOn(api, 'get').mockImplementation(async (path) => path === '/auth/session'
+      ? { enabled: true, authenticated: true, csrf_token: 'csrf-token' }
+      : { models: [], installed_count: 0, unverified_count: 0 })
+    vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue({
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [], draft: null,
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelectorAll('[aria-label^="Copy sample question:"]')).toHaveLength(2))
+      host.querySelector<HTMLButtonElement>('[aria-label="Copy sample question: What does this company do?"]')!.click()
+      host.querySelector<HTMLButtonElement>('[aria-label="Copy sample question: What recent developments are mentioned?"]')!.click()
+      expect(writeText).toHaveBeenNthCalledWith(1, 'What does this company do?')
+      expect(writeText).toHaveBeenNthCalledWith(2, 'What recent developments are mentioned?')
+    } finally {
+      app.unmount()
+      host.remove()
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('should use the shared Ollama model with independent approvals', async () => {
+    useAiPreference().preference.value = { provider: 'ollama', model: 'fictional' }
+    vi.spyOn(api, 'get').mockImplementation(async (path) => path === '/auth/session'
+      ? { enabled: true, authenticated: true, csrf_token: 'csrf-token' }
+      : { models: ['fictional', 'other'], installed_count: 2, unverified_count: 0 })
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [{ source_id: 'one', title: 'Source', url: 'https://example.test',
+        provider: 'tavily', retrieved_at: '2026-01-01', excerpt: 'Fictional evidence' }],
+      conversation: [], draft: null,
+    }
+    const post = vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue(ready)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelector('#research-question')).not.toBeNull())
+      expect(host.textContent).toContain('AI setting: Ollama / fictional')
+      expect(host.querySelectorAll('a[href="/account#ai-provider"]')).toHaveLength(2)
+      expect(host.querySelector('#research-provider, #draft-provider')).toBeNull()
+      const answerConsent = host.querySelector<HTMLInputElement>('#conversation-heading ~ form .cloud-consent input')!
+      const question = host.querySelector<HTMLTextAreaElement>('#research-question')!
+      question.value = 'What does it do?'
+      question.dispatchEvent(new Event('input'))
+      answerConsent.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Ask about the evidence"]')!.click()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/chat',
+        { question: 'What does it do?', provider_approved: true, provider: 'ollama', model: 'fictional' },
+        'csrf-token',
+      ))
+      const draftConsent = host.querySelector<HTMLInputElement>('.draft-consent input[type="checkbox"]')!
+      await vi.waitFor(() => expect(draftConsent.disabled).toBe(false))
+      expect(draftConsent.checked).toBe(false)
+      draftConsent.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Create draft preview"]')!.click()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/company-research/runs/run-1/draft',
+        { provider_approved: true, provider: 'ollama', model: 'fictional', source_ids: ['one'], profile_fields: ['skills'] },
+        'csrf-token',
+      ))
+      useAiPreference().preference.value = { provider: 'ollama', model: 'other' }
+      await nextTick()
+      expect(draftConsent.checked).toBe(false)
+      expect(answerConsent.checked).toBe(false)
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
 
   it('creates a run and requires explicit search approval', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({

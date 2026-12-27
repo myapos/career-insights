@@ -16,6 +16,8 @@ import CandidateProfile from '@/features/candidate/CandidateProfile.vue'
 import CompanyWatchlist from '@/features/watchlist/CompanyWatchlist.vue'
 import JobAssistant from '@/features/assistant/JobAssistant.vue'
 import CompanyResearch from '@/features/company-research/CompanyResearch.vue'
+import AiSettings from '@/features/candidate/AiSettings.vue'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 const {
   summary, providers, marketError, loadMarket, refreshRevision,
@@ -25,6 +27,7 @@ const isJobSearch = !isMarket && !isWatchlist && !isCandidate && !isAccount && !
 document.title = title
 const companyResearchJobId = window.location.pathname.split('/').filter(Boolean).at(-1) ?? ''
 const { theme, toggle } = useTheme()
+void useAiPreference().load()
 
 function reloadAfterSignOut() {
   window.location.reload()
@@ -95,6 +98,7 @@ function reloadAfterSignOut() {
     <CompanyWatchlist v-else-if="isWatchlist" />
     <div v-else-if="isAccount" class="settings-page">
       <MyAccount />
+      <AiSettings />
       <section id="appearance" class="panel appearance" aria-labelledby="appearance-heading">
         <h2 id="appearance-heading">Appearance</h2>
         <ThemeToggle :theme="theme" @toggle="toggle" />

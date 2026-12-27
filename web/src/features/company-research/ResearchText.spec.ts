@@ -4,6 +4,18 @@ import { describe, expect, it } from 'vitest'
 import ResearchText from '@/features/company-research/ResearchText.vue'
 
 describe('research Markdown', () => {
+  it('should distinguish source references in research answers while preserving text', () => {
+    const host = document.createElement('div')
+    const app = createApp(ResearchText, { text: 'A fact [Source 4], another [Source 2, Source 5].', citations: true })
+    app.mount(host)
+    try {
+      expect(Array.from(host.querySelectorAll('.source-reference'), (item) => item.textContent))
+        .toEqual(['[Source 4]', '[Source 2, Source 5]'])
+      expect(host.querySelector('p')?.textContent).toBe('A fact [Source 4], another [Source 2, Source 5].')
+    } finally {
+      app.unmount()
+    }
+  })
   it('should format Markdown without executing HTML or embedding remote images', () => {
     const host = document.createElement('div')
     const app = createApp(ResearchText, {

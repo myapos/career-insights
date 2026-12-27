@@ -46,10 +46,24 @@ defineExpose({ focus: () => input.value?.focus() })
     :aria-describedby="[describedby, `${id}-keyboard-hint`].filter(Boolean).join(' ')"
     @keydown="onKeydown"
   />
-  <small :id="`${id}-keyboard-hint`" class="keyboard-hint">Press Enter to {{ action }}; use Shift+Enter for a new line. Use Up and Down to browse previous {{ historyLabel }}.</small>
+  <div class="assistant-input-footer">
+    <small :id="`${id}-keyboard-hint`" class="keyboard-hint">Press Enter to {{ action }}; use Shift+Enter for a new line. Use Up and Down to browse previous {{ historyLabel }}.</small>
+    <slot name="action" />
+  </div>
 </template>
 
 <style scoped>
 textarea { width: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: .3rem; padding: .45rem; }
+.assistant-input-footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .35rem;
+  min-width: 0;
+}
+.assistant-input-footer :deep(.icon-control) {
+  flex: none;
+  margin-top: -.35rem;
+}
 .keyboard-hint { color: var(--muted); font-size: .8rem; }
 </style>

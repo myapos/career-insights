@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, get, postJsonWithCsrf } from '@/api/client'
+import { useInferenceProvider } from '@/shared/utils/useInferenceProvider'
 import type { CompanyResearchRun } from '@/features/company-research/types/companyResearch'
 
 const profileFields = [
@@ -56,7 +57,12 @@ export function useCompanyResearch(
   const run = ref<CompanyResearchRun>()
   const csrfToken = ref<string>()
   const authenticated = ref(false)
-  const loading = ref(false)
+  const workflowLoading = ref(false)
+  const chatLoading = ref(false)
+  const draftLoading = ref(false)
+  const loading = computed(() =>
+    workflowLoading.value || chatLoading.value || draftLoading.value,
+  )
   const generatingDraft = ref(false)
   const editingDraft = ref(false)
   const error = ref('')
@@ -66,6 +72,8 @@ export function useCompanyResearch(
   const selectedSourceIds = ref<string[]>([])
   const selectedProfileFields = ref<string[]>(['skills'])
   const cloudDraftConsent = ref(false)
+  const answerInference = useInferenceProvider('completion', () => { cloudAnswerConsent.value = false })
+  const draftInference = useInferenceProvider('completion', () => { cloudDraftConsent.value = false })
   const draftText = ref('')
   const draftInstruction = ref('')
   const draftInstructionHistory = ref<string[]>([])
@@ -102,6 +110,8 @@ export function useCompanyResearch(
     && !runUnavailable.value
     && authenticated.value
     && cloudDraftConsent.value
+    && draftInference.ready.value && !draftInference.modelsLoading.value
+    && (draftInference.provider.value === 'cloud' || (!!draftInference.model.value && !draftInference.modelsLoading.value))
     && selectedProfileFields.value.length > 0
     && !run.value.draft
   )
@@ -110,6 +120,8 @@ export function useCompanyResearch(
     && !runUnavailable.value
     && authenticated.value
     && cloudDraftConsent.value
+    && draftInference.ready.value && !draftInference.modelsLoading.value
+    && (draftInference.provider.value === 'cloud' || (!!draftInference.model.value && !draftInference.modelsLoading.value))
     && selectedProfileFields.value.length > 0
     && Boolean(run.value.draft)
     && draftInstruction.value.trim().length > 0
@@ -131,8 +143,8 @@ export function useCompanyResearch(
   }
 
   async function create() {
-    if (!jobId() || loading.value) return
-    loading.value = true
+    if (!jobId() || workflowLoading.value) return
+    workflowLoading.value = true
     error.value = ''
     runUnavailable.value = false
     try {
@@ -149,13 +161,13 @@ export function useCompanyResearch(
     } catch (caught) {
       error.value = caught instanceof Error ? caught.message : 'Research could not start.'
     } finally {
-      loading.value = false
+      workflowLoading.value = false
     }
   }
 
   async function approveSearch() {
-    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
-    loading.value = true
+    if (!run.value || !csrfToken.value || workflowLoading.value || runUnavailable.value) return
+    workflowLoading.value = true
     error.value = ''
     try {
       run.value = await api.approveSearch(run.value.run_id, {
@@ -165,13 +177,13 @@ export function useCompanyResearch(
     } catch (caught) {
       error.value = requestError(caught, 'Search approval failed.')
     } finally {
-      loading.value = false
+      workflowLoading.value = false
     }
   }
 
   async function approveSources() {
-    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
-    loading.value = true
+    if (!run.value || !csrfToken.value || workflowLoading.value || runUnavailable.value) return
+    workflowLoading.value = true
     error.value = ''
     try {
       run.value = await api.approveSources(run.value.run_id, {
@@ -181,7 +193,7 @@ export function useCompanyResearch(
     } catch (caught) {
       error.value = requestError(caught, 'Source approval failed.')
     } finally {
-      loading.value = false
+      workflowLoading.value = false
     }
   }
 
@@ -189,35 +201,43 @@ export function useCompanyResearch(
     if (
       !run.value
       || !csrfToken.value
-      || loading.value
+      || chatLoading.value
       || !canChat.value
       || !cloudAnswerConsent.value
+      || !answerInference.ready.value || answerInference.modelsLoading.value
+      || (answerInference.provider.value === 'ollama' && (!answerInference.model.value || answerInference.modelsLoading.value))
       || !question.value.trim()
       || question.value.trim().length > 500
     ) return
-    loading.value = true
+    chatLoading.value = true
     error.value = ''
     try {
       run.value = await api.chat(run.value.run_id, {
         question: question.value.trim(),
         provider_approved: true,
+        ...(answerInference.provider.value === 'ollama'
+          ? { provider: 'ollama', model: answerInference.model.value }
+          : {}),
       }, csrfToken.value)
       question.value = ''
     } catch (caught) {
       error.value = requestError(caught, 'The follow-up failed.')
     } finally {
-      loading.value = false
+      chatLoading.value = false
     }
   }
 
   async function requestDraft() {
-    if (!run.value || !csrfToken.value || loading.value || !canDraft.value) return
-    loading.value = true
+    if (!run.value || !csrfToken.value || draftLoading.value || !canDraft.value) return
+    draftLoading.value = true
     generatingDraft.value = true
     error.value = ''
     try {
       run.value = await api.draft(run.value.run_id, {
         provider_approved: true,
+        ...(draftInference.provider.value === 'ollama'
+          ? { provider: 'ollama', model: draftInference.model.value }
+          : {}),
         source_ids: run.value.evidence.map((item) => item.source_id),
         profile_fields: [...selectedProfileFields.value],
       }, csrfToken.value)
@@ -226,7 +246,7 @@ export function useCompanyResearch(
       error.value = requestError(caught, 'Draft generation failed.')
     } finally {
       generatingDraft.value = false
-      loading.value = false
+      draftLoading.value = false
     }
   }
 
@@ -234,11 +254,11 @@ export function useCompanyResearch(
     if (
       !run.value
       || !csrfToken.value
-      || loading.value
+      || draftLoading.value
       || !canEditDraft.value
       || !draftText.value.trim()
     ) return
-    loading.value = true
+    draftLoading.value = true
     generatingDraft.value = true
     editingDraft.value = true
     error.value = ''
@@ -250,6 +270,9 @@ export function useCompanyResearch(
       ].slice(0, 20)
       run.value = await api.draft(run.value.run_id, {
         provider_approved: true,
+        ...(draftInference.provider.value === 'ollama'
+          ? { provider: 'ollama', model: draftInference.model.value }
+          : {}),
         source_ids: run.value.evidence.map((item) => item.source_id),
         profile_fields: [...selectedProfileFields.value],
         instruction,
@@ -262,7 +285,7 @@ export function useCompanyResearch(
     } finally {
       generatingDraft.value = false
       editingDraft.value = false
-      loading.value = false
+      draftLoading.value = false
     }
   }
 
@@ -270,11 +293,11 @@ export function useCompanyResearch(
     if (
       !run.value
       || !csrfToken.value
-      || loading.value
+      || workflowLoading.value
       || runUnavailable.value
       || run.value.status === 'cancelled'
     ) return
-    loading.value = true
+    workflowLoading.value = true
     error.value = ''
     try {
       const cancelled = await api.cancel(run.value.run_id, csrfToken.value)
@@ -282,6 +305,7 @@ export function useCompanyResearch(
         ...cancelled, sources: [], evidence: [], conversation: [], draft: null,
       }
       selectedSourceIds.value = []
+      cloudAnswerConsent.value = false
       cloudDraftConsent.value = false
       draftText.value = ''
       draftInstruction.value = ''
@@ -289,20 +313,20 @@ export function useCompanyResearch(
     } catch (caught) {
       error.value = requestError(caught, 'Cancellation failed.')
     } finally {
-      loading.value = false
+      workflowLoading.value = false
     }
   }
 
   async function retry() {
-    if (!run.value || !csrfToken.value || loading.value || runUnavailable.value) return
-    loading.value = true
+    if (!run.value || !csrfToken.value || workflowLoading.value || runUnavailable.value) return
+    workflowLoading.value = true
     error.value = ''
     try {
       run.value = await api.retry(run.value.run_id, csrfToken.value)
     } catch (caught) {
       error.value = requestError(caught, 'Retry failed.')
     } finally {
-      loading.value = false
+      workflowLoading.value = false
     }
   }
 
@@ -315,10 +339,11 @@ export function useCompanyResearch(
   })
 
   return {
-    run, authenticated, loading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
+    run, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, cloudAnswerConsent,
     selectedSourceIds, allSourcesSelected, someSourcesSelected,
     profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
     cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
+    answerInference, draftInference,
     create, approveSearch, approveSources, sendQuestion, requestDraft, editDraft,
     cancel, retry,
   }

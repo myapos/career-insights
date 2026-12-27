@@ -105,10 +105,17 @@ while the Docker services continue running.
 
 ## Job search assistant
 
-Configure Cloudflare Workers AI or OpenRouter in the ignored `.env`, then
-restart the API. Open the **Job assistant** in the bottom corner. Check the
-cloud AI consent box to send
-each submitted question, up to four previous questions, and candidate stored
+Configure [Ollama](docs/api-setup.md#ollama), Cloudflare Workers AI, or
+OpenRouter in the ignored `.env`, then restart the API. Sign in and open
+**Settings → AI provider** to save one provider and model for all assistants.
+Ollama models must report both tool and text-generation support; Ollama never
+falls back to cloud. Signed-out users use cloud; signing out keeps the saved
+preference for your next sign-in, while deleting the profile removes it.
+Open the **Job assistant**
+in the bottom corner and approve
+sending questions and job titles to that server. Alternatively, select cloud
+and check the cloud AI consent box to send each submitted question, up to
+four previous questions, and candidate stored
 job titles to configured cloud providers for interpretation. Titles may contain
 identifying information. CareerSignal may route a request to another
 configured provider when needed; the provider and model used appear with the
@@ -121,9 +128,14 @@ insert a new line. Use the Up and Down arrows to browse previous questions;
 Down returns to your unsent draft. In multiline text, history navigation starts
 at the first or last line.
 
+For company-research answers and cover-letter previews, independently approve
+the data sent to the configured provider. Research source approvals remain separate, and
+drafts require a signed-in, reviewed profile. See the
+[Ollama setup guide](docs/api-setup.md#ollama).
+
 The model first proposes filters from the question context. For a role search,
-the API sends only candidate job titles (not other job fields) in batches for
-cloud matching. The API validates selected identifiers and applies exact
+the API sends only candidate job titles (not other job fields) in batches to
+the selected model. The API validates selected identifiers and applies exact
 selected-title filters locally. Candidate profiles and CVs are not sent.
 Up to 200 distinct titles are processed, normally in one batch; unusually long
 titles may require more batches. Broader role searches return an error asking
@@ -146,8 +158,8 @@ The backend implementation is organized as named stages in
 [`assistant_search.py`](src/careersignal/assistant_search.py); the API route
 handles request checks and maps stage errors to HTTP responses.
 
-1. **Check the request.** The API requires cloud consent, a permitted origin,
-   and a new idempotency key.
+1. **Check the request.** The API requires consent for the selected provider,
+   a permitted origin, and a new idempotency key.
 2. **Interpret the question.** The API reuses an eligible filter plan or asks
    the model to propose filters and whether the question requests a role
    (`role_search`). The API validates the proposal.
@@ -234,6 +246,8 @@ flowchart LR
     PlanCache -->|Hit: validated filters and attribution| Search
     Search -.->|Store validated filter plan| PlanCache
     Search -->|Plan cache miss: question and filter schema| Gateway[LLM gateway]
+    Gateway -->|Explicit selection| Ollama[Configured Ollama server]
+    Ollama -->|Tool result or error; no cloud fallback| Gateway
     Gateway -->|Cloudflare when configured| CF[Cloudflare Workers AI]
     Gateway -->|If Cloudflare is not configured| OR[OpenRouter free model]
     CF -->|Tool result or error| Gateway

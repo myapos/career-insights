@@ -3,10 +3,18 @@ import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { safeLink } from '@/shared/utils/display'
 
-const props = defineProps<{ text: string }>()
+const props = defineProps<{ text: string; citations?: boolean }>()
 const markdown = new MarkdownIt({ html: false, linkify: false })
 markdown.disable('image')
 markdown.validateLink = (url) => Boolean(safeLink(url))
+markdown.renderer.rules.text = (tokens, index) => {
+  const content = tokens[index]!.content
+  if (!props.citations) return markdown.utils.escapeHtml(content)
+  return content.split(/(\[Source [1-9]\d*(?:\s*(?:,|and)\s*Source [1-9]\d*)*\])/g)
+    .map((part) => /^\[Source [1-9]\d*(?:\s*(?:,|and)\s*Source [1-9]\d*)*\]$/.test(part)
+      ? `<span class="source-reference">${markdown.utils.escapeHtml(part)}</span>`
+      : markdown.utils.escapeHtml(part)).join('')
+}
 const rendered = computed(() => markdown.render(props.text))
 </script>
 
@@ -17,6 +25,7 @@ const rendered = computed(() => markdown.render(props.text))
 
 <style scoped>
 .research-text { overflow-wrap: anywhere; line-height: 1.75; }
+.research-text :deep(.source-reference) { font-size: .8em; }
 .research-text :deep(> :last-child) { margin-block-end: 0; }
 .research-text :deep(p) { margin-block: 0 1rem; }
 .research-text :deep(h1),

@@ -72,7 +72,7 @@ const {
         />
       </div>
       <ChevronDown :size="16" class="chevron" aria-hidden="true" />
-      <div v-if="open" class="popup">
+      <div v-if="open" class="popup dropdown-reveal">
         <p v-if="!matches.length" role="status">
           {{ emptyMessage ?? 'No role groups match your search.' }}
         </p>

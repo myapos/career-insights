@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { watch } from 'vue'
-import { LogOut, Menu, Palette, UserRound } from '@lucide/vue'
+import { Bot, LogOut, Menu, Palette, UserRound } from '@lucide/vue'
 import { useAccountSession } from '@/features/candidate/utils/useCandidateAccount'
 
 defineProps<{ current: boolean }>()
@@ -28,6 +28,7 @@ watch(completed, (result) => {
     <div
       id="account-settings"
       popover="auto"
+      class="dropdown-reveal"
       @beforetoggle="($event as ToggleEvent).newState === 'open' && load()"
     >
       <strong>Settings</strong>
@@ -39,6 +40,7 @@ watch(completed, (result) => {
         <UserRound :size="18" aria-hidden="true" /> My Account
       </a>
       <a href="/account#appearance"><Palette :size="18" aria-hidden="true" /> Appearance</a>
+      <a href="/account#ai-provider"><Bot :size="18" aria-hidden="true" /> AI provider</a>
       <button
         v-if="session?.authenticated"
         type="button"

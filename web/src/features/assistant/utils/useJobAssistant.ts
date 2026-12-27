@@ -1,52 +1,14 @@
 import { nextTick, ref } from 'vue'
 import { ApiError, postJson } from '@/api/client'
-
-export interface AssistantJob {
-  id: string
-  title: string
-  company: string
-  location_text: string | null
-  work_policy: string | null
-  observed_at: string | null
-  display_provider_id: string
-  display_source_url: string
-  stale: boolean
-}
-
-interface SearchResponse {
-  filters: {
-    query: string
-    role_search: boolean
-    title_terms: string[]
-    skill: string
-    location: string
-    role_family: string
-    eligibility: string
-    work_policy: string
-    unsupported: string[]
-  }
-  jobs: AssistantJob[]
-  role_matching: {
-    candidate_count: number
-    selected_titles: string[]
-    models: { provider: string; model: string; fallback_reason: string | null; cached: boolean }[]
-  } | null
-  total: number
-  provider: string
-  model: string
-  planning_cached: boolean
-  fallback_reason?: string | null
-}
-
-export interface AssistantTurn {
-  question: string
-  result: SearchResponse
-}
+import { useInferenceProvider } from '@/shared/utils/useInferenceProvider'
+import type { AssistantTurn, SearchResponse } from '@/features/assistant/types/assistant'
 
 export function useJobAssistant() {
   const open = ref(false)
   const question = ref('')
   const consent = ref(false)
+  const { provider, model, ready, modelsLoading, settingsError, loadSettings } =
+    useInferenceProvider('tools', () => { consent.value = false })
   const busy = ref(false)
   const error = ref('')
   const retryAvailable = ref(false)
@@ -69,7 +31,8 @@ export function useJobAssistant() {
 
   async function search() {
     const text = question.value.trim()
-    if (!text || text.length > 500 || !consent.value || busy.value) return
+    if (!text || text.length > 500 || !consent.value || busy.value || !ready.value || modelsLoading.value ||
+      (provider.value === 'ollama' && (!model.value || modelsLoading.value))) return
     busy.value = true
     error.value = ''
     retryAvailable.value = false
@@ -85,10 +48,11 @@ export function useJobAssistant() {
         })
         .slice(0, 5)
         .reverse()
+      const providerOptions = provider.value === 'ollama'
+        ? { provider: 'ollama', model: model.value, local_approved: true, cloud_approved: false }
+        : { cloud_approved: true, title_cloud_approved: true }
       const result = await postJson<SearchResponse>('/assistant/search', {
-        questions,
-        cloud_approved: true,
-        title_cloud_approved: true,
+        questions, ...providerOptions,
       }, { 'Idempotency-Key': crypto.randomUUID() })
       turns.value.push({ question: text, result })
       question.value = ''
@@ -115,6 +79,12 @@ export function useJobAssistant() {
     open,
     question,
     consent,
+    provider,
+    model,
+    ready,
+    modelsLoading,
+    settingsError,
+    loadSettings,
     busy,
     error,
     retryAvailable,

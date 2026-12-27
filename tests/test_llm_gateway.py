@@ -10,12 +10,186 @@ from careersignal.llm_gateway import (
     CLOUDFLARE_MODEL,
     CloudflareSettings,
     GenerationUnavailable,
+    OllamaSettings,
     OpenRouterSettings,
+    configured_ollama,
     generate,
+    ollama_models,
+    ollama_tool_models,
     plan_job_search,
 )
 
 MODEL = "example/model:free"
+
+
+def test_ollama_discovery_filters_tools_and_reports_unverified() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "tools"},
+                        {"name": "no-tools"},
+                        {"name": "old"},
+                        {"name": "broken"},
+                    ]
+                },
+            )
+        assert request.url.path == "/api/show"
+        name = json.loads(request.content)["model"]
+        if name == "tools":
+            return httpx.Response(
+                200, json={"capabilities": ["completion", "tools"]}
+            )
+        if name == "no-tools":
+            return httpx.Response(200, json={"capabilities": ["completion"]})
+        if name == "old":
+            return httpx.Response(200, json={"details": {}})
+        return httpx.Response(500, text="private provider details")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        models, unverified, installed = ollama_tool_models(
+            OllamaSettings("http://ollama.test"), client=client
+        )
+    assert models == ["tools"]
+    assert unverified == 2
+    assert installed == 4
+
+
+def test_ollama_discovery_accepts_an_empty_catalog() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/tags"
+        return httpx.Response(200, json={"models": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert ollama_tool_models(
+            OllamaSettings("http://ollama.test"), client=client
+        ) == ([], 0, 0)
+
+
+def test_ollama_discovery_and_tool_calls_use_only_configured_server() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert request.url.host == "ollama.test"
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture"}]})
+        body = json.loads(request.content)
+        assert body["model"] == "fixture"
+        assert body["stream"] is False
+        assert "tool_choice" not in body
+        name = body["tools"][0]["function"]["name"]
+        arguments = (
+            {"role_search": False, "skill": "Python"}
+            if name == "search_jobs"
+            else {"selected": [0]}
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "fixture",
+                "message": {
+                    "tool_calls": [
+                        {"function": {"name": name, "arguments": arguments}}
+                    ]
+                },
+            },
+        )
+
+    settings = configured_ollama(
+        {
+            "CAREERSIGNAL_OLLAMA_BASE_URL": "http://ollama.test:11434",
+            "CAREERSIGNAL_OLLAMA_TIMEOUT_SECONDS": "45",
+        },
+        "fixture",
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert ollama_models(settings, client=client) == ["fixture"]
+        for titles in (None, ["Engineer"]):
+            result = plan_job_search(
+                OpenRouterSettings("cloud-key", "", cloud_enabled=True),
+                ["jobs"],
+                client=client,
+                cloud_approved=False,
+                ollama_settings=settings,
+                titles=titles,
+            )
+            assert result.provider == "ollama"
+            assert result.model == "fixture"
+            assert json.loads(result.arguments) == (
+                {"role_search": False, "skill": "Python"}
+                if titles is None
+                else {"selected": [0]}
+            )
+    assert len(seen) == 5
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {},
+        {"CAREERSIGNAL_OLLAMA_BASE_URL": "http://user:secret@example.test"},
+        {"CAREERSIGNAL_OLLAMA_BASE_URL": "http://example.test/api"},
+        {
+            "CAREERSIGNAL_OLLAMA_BASE_URL": "http://example.test",
+            "CAREERSIGNAL_OLLAMA_TIMEOUT_SECONDS": "nan",
+        },
+    ],
+)
+def test_ollama_rejects_invalid_configuration(values: dict[str, str]) -> None:
+    with pytest.raises(GenerationUnavailable, match="configuration"):
+        configured_ollama(values)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "malformed", "missing_tool"])
+def test_ollama_failure_is_safe_and_never_falls_back(failure: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "ollama.test"
+        if failure == "timeout":
+            raise httpx.ReadTimeout(
+                "sensitive provider details", request=request
+            )
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "fixture"}]})
+        if failure == "malformed":
+            return httpx.Response(200, text="sensitive provider details")
+        return httpx.Response(
+            200, json={"model": "fixture", "message": {"content": "secret"}}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(GenerationUnavailable) as error:
+            plan_job_search(
+                OpenRouterSettings("key", "", cloud_enabled=True),
+                ["jobs"],
+                client=client,
+                cloud_approved=True,
+                ollama_settings=OllamaSettings(
+                    "http://ollama.test", "fixture", 5
+                ),
+            )
+    assert error.value.provider == "ollama"
+    assert "sensitive" not in str(error.value)
+    assert "secret" not in str(error.value)
+
+
+def test_ollama_does_not_run_models_absent_from_catalog() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/tags"
+        return httpx.Response(200, json={"models": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(GenerationUnavailable, match="installed"):
+            plan_job_search(
+                OpenRouterSettings("", ""),
+                ["jobs"],
+                client=client,
+                ollama_settings=OllamaSettings(
+                    "http://ollama.test", "missing"
+                ),
+            )
 
 
 def test_generation_checks_catalog_and_returns_usage() -> None:
