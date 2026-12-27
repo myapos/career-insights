@@ -1,8 +1,9 @@
 # Provider Compliance Review
 
-- Review date: 2026-12-20
+- Review date: 2026-12-26
 - Scope: engineering compliance review of official provider documentation and terms
 - Limitation: this is not legal advice; ambiguous rights require provider or employer confirmation
+- `Owner-cleared for local BYOK only` records the project owner's scoped sign-off; it is not an independent legal conclusion or blanket publisher license.
 
 ## Decision scale
 
@@ -12,34 +13,173 @@
 
 ## Approved, conditional, and planned-later sources
 
-| Provider | Status | Main watch point |
-|---|---|---|
-| Jooble Greece | Optional in Milestone 1 | Account and country-specific key required; 100 requests/day/key; review retention and public-display terms before enabling the relevant use |
-| Greenhouse | Conditional | Public read API is documented, but primarily for a customer's career page; no explicit general aggregator/content license found |
-| Lever | Conditional | Public postings API exists, but is company-scoped and intended for custom company job pages |
-| Ashby | Conditional | Public lightweight endpoint exists for an organization's career page; use only listed public jobs |
-| SmartRecruiters | Planned later | Current Posting API documentation requires API-key or OAuth authentication and frames use as customer/partner career-site tooling |
-| Remote OK | Approve with controls | Attribution and original Remote OK links are required for aggregators |
-| EuroJobs.ai | Conditional EU expansion candidate | [API docs](https://eurojobs.ai/docs/api) specify no key, link-back and fair-use guidance. Verify live country/work-mode coverage and confirm retention and public-display scope against the [terms](https://eurojobs.ai/terms). The returned apply link requires candidate sign-in. |
-| Jobicy | Approve with controls | Attribution, Jobicy apply link on free access, and published fair-use limits |
-| Adzuna | Planned later; account required | Personal search/research and attributed listing publication are permitted; validate account-specific free limits and supported territories |
-| The Muse | Planned later; account required | API terms permit a registered application to display content with link-back; avoid cloning and purge content on termination |
-| USAJOBS | Planned later; account required | Public data has broad reuse rights, but API credentials are required and coverage is limited to US federal jobs |
-| Layoffs.fyi | Conditional research seed | Data is offered for editorial, research, and educational use with attribution; no documented public API identified |
+| Provider                | Status                                                                               | Main watch point                                                                                                                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Jooble Greece           | Optional in Milestone 1                                                              | Account and country-specific key required; 100 requests/day/key; review retention and public-display terms before enabling the relevant use                                                                                                                                         |
+| Greenhouse              | Conditional                                                                          | Public read API is documented, but primarily for a customer's career page; no explicit general aggregator/content license found                                                                                                                                                     |
+| Lever                   | Conditional                                                                          | Public postings API exists, but is company-scoped and intended for custom company job pages                                                                                                                                                                                         |
+| Ashby                   | Conditional                                                                          | Public lightweight endpoint exists for an organization's career page; use only listed public jobs                                                                                                                                                                                   |
+| SmartRecruiters         | Planned later                                                                        | Current Posting API documentation requires API-key or OAuth authentication and frames use as customer/partner career-site tooling                                                                                                                                                   |
+| Remote OK               | Approve with controls                                                                | Attribution and original Remote OK links are required for aggregators                                                                                                                                                                                                               |
+| EuroJobs.ai             | Conditional EU expansion candidate                                                   | [API docs](https://eurojobs.ai/docs/api) specify no key, link-back and fair-use guidance. Verify live country/work-mode coverage and confirm retention and public-display scope against the [terms](https://eurojobs.ai/terms). The returned apply link requires candidate sign-in. |
+| Jobicy                  | Approve with controls                                                                | Attribution, Jobicy apply link on free access, and published fair-use limits                                                                                                                                                                                                        |
+| Adzuna                  | Planned later; account required                                                      | Personal search/research and attributed listing publication are permitted; validate account-specific free limits and supported territories                                                                                                                                          |
+| The Muse                | Planned later; account required                                                      | API terms permit a registered application to display content with link-back; avoid cloning and purge content on termination                                                                                                                                                         |
+| USAJOBS                 | Planned later; account required                                                      | Public data has broad reuse rights, but API credentials are required and coverage is limited to US federal jobs                                                                                                                                                                     |
+| Layoffs.fyi             | Conditional research seed                                                            | Data is offered for editorial, research, and educational use with attribution; no documented public API identified                                                                                                                                                                  |
+| Tavily company research | Open-web local BYOK clearance verified (2026-12-26) | Source approval, ephemeral page text, private benchmarks, and applicable account terms |
+| Exa company research    | Open-web local BYOK clearance verified (2026-12-26)                                  | Public-DNS check, per-URL approval before Contents, ephemeral page text, and applicable account terms                                                                                                                                                                               |
 
 ## Rejected providers and data sources
 
-| Source | Rejection reason | Reconsider only if |
-|---|---|---|
-| Arbeitnow | General terms restrict public display and commercial use despite aggregator language on its API page | Official terms clearly permit CareerSignal's intended service |
-| We Work Remotely | API terms prohibit building a job-search service | Official terms clearly permit the intended service |
-| Remotive | API sharing language conflicts with newer restrictions on automated extraction and third-party redistribution | Remotive gives written permission or reconciles its terms |
-| Welcome to the Jungle | Personal-use-only content license; no public aggregation API/RSS permission identified | An official license or written permission permits aggregation |
-| Glassdoor | Scraping/mining and content reuse are restricted; API use requires a reviewed and approved site | Glassdoor approves CareerSignal under a suitable API agreement |
+| Source                | Rejection reason                                                                                              | Reconsider only if                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Arbeitnow             | General terms restrict public display and commercial use despite aggregator language on its API page          | Official terms clearly permit CareerSignal's intended service  |
+| We Work Remotely      | API terms prohibit building a job-search service                                                              | Official terms clearly permit the intended service             |
+| Remotive              | API sharing language conflicts with newer restrictions on automated extraction and third-party redistribution | Remotive gives written permission or reconciles its terms      |
+| Welcome to the Jungle | Personal-use-only content license; no public aggregation API/RSS permission identified                        | An official license or written permission permits aggregation  |
+| Glassdoor             | Scraping/mining and content reuse are restricted; API use requires a reviewed and approved site               | Glassdoor approves CareerSignal under a suitable API agreement |
 
 The full rejected-source inventory, including sources for which no supported feed was found, is maintained in [PROVIDERS.md](PROVIDERS.md#rejected-providers-and-data-sources).
 
 ## Provider notes
+
+### Tavily and Exa company research
+
+#### Project-owner clearance — 2026-12-26
+
+**Provider & Source-Rights Exit Gate: VERIFIED (Local BYOK Mode).** The project
+owner reviewed and accepted the provider terms and source-rights boundaries
+for this limited, local-first use. This sign-off is not legal advice, does not
+grant rights for arbitrary publishers or accounts, and does not authorize
+shared-key resale, multi-tenant redistribution, or public benchmark disclosure.
+The original sign-off covered exact-host restricted discovery. The project
+owner subsequently verified source-rights clearance for the expanded open-web
+local BYOK scope, as recorded in [the evaluation](EVALUATION.md).
+
+The original operating controls and current differences are:
+
+1. **Local BYOK only.** Each operator supplies `TAVILY_API_KEY` and/or
+   `EXA_API_KEY` in their private local `.env`. CareerSignal does not resell a
+   shared commercial key or redistribute provider access across tenants.
+2. **Official APIs and guarded sources only.** The application uses the
+   official Tavily and Exa API endpoints; custom web/SERP scraping, headless
+   browsers, and paywall or login bypasses are prohibited. Discovery is
+   now open-web rather than restricted to configured hosts. A person approves
+   the exact search and provider, then separately approves each URL. Before Exa
+   `/contents`, the adapter checks URL safety and requires the URL to
+   resolve only to public IP addresses. The DNS check is local to CareerSignal;
+   it does not purport to control the provider's own resolver or redirect
+   policy.
+3. **Publisher content stays ephemeral.** Exa full-page text and provider
+   snippets are held only in the active in-memory research run, used for
+   attributed evidence, and removed on clear, cancellation, or process exit.
+   Expired runs are collected on subsequent run creation/access. The workflow
+   writes no research text to a database or file.
+   If a later feature introduces persistence, the permitted local record is
+   limited to source URLs, short attributed quotes, and the user's original
+   drafted cover letter; raw extracted page text must not be persisted.
+4. **Provider terms and benchmarks.** Tavily vendor-side answers are disabled
+   with `include_answer=False`; Exa search omits Contents, and no vendor
+   summary option is requested. Provider performance benchmarks stay private
+   in the Git-ignored `benchmarks/` directory.
+
+The application adapter is connected behind
+`CAREERSIGNAL_LIVE_RESEARCH_ENABLED=true`; false or unset is dry-run. Tavily is
+the default provider. Exa is selected explicitly for a separate, approved
+run; no automatic fallback sends an unapproved query or URL to another
+provider. The project owner selected Tavily as primary and Exa as secondary,
+subject to these per-operation approvals.
+
+- The [application adapter code](../src/careersignal/company_research_providers.py)
+  is wired behind the explicit environment flag and defaults to dry-run. It
+  searches the open web, uses cached-only discovery,
+  and retains provider attribution. Approved Tavily snippets are used as
+  evidence without an Extract request; Exa Contents is requested with
+  `maxAgeHours=-1`, only after URL approval and the local public-DNS check.
+- URL checks and cache preferences do not independently prove publisher
+  permission or the provider's own resolver, redirect, access-control, or
+  robots handling. The project owner's 2026-12-26 sign-off accepts those
+  boundaries for the original host-restricted local BYOK use only. The
+  application's own URL policy rejects unsafe and non-publicly-resolving URLs
+  before Contents.
+- The adapter computes an operation-level SHA-256 key from the research run,
+  stage, provider, and canonical payload. Successful response results are
+  cached only for that in-memory run; failures are not cached. Structured
+  audit events include session ID, operation key, provider, endpoint, target
+  hostnames, mode, outcome, and reported credits where available. They omit
+  keys, query text, candidate fields, and response bodies and are purged with
+  the run. Expired state is collected on subsequent run creation/access.
+- [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+  returns snippets even when raw content is disabled and can fetch pages live
+  by default. The adapter sends `include_answer=False`,
+  `include_raw_content=False`, and `max_age_hours=-1`; no Extract request is
+  used in this application workflow.
+- [Exa Search](https://docs.exa.ai/reference/search) defines `contents` as an
+  object or null, not a REST boolean. Its `lite` mode serves content from its
+  index without a live fetch at query time. The adapter omits search-time
+  Contents and vendor-generated summaries.
+- [Tavily Extract](https://docs.tavily.com/documentation/api-reference/endpoint/extract)
+  describes the service as web scraping and is not called by this workflow.
+  [Exa Contents](https://docs.exa.ai/reference/get-contents) may fetch uncached
+  URLs live, so it is invoked only after per-URL approval and local URL/DNS
+  validation.
+- [Tavily's terms](https://tavily.com/terms) section 3.2 restrict disclosure of
+  performance information or analysis to third parties. The owner accepted
+  local BYOK use only; comparative benchmark results therefore remain private.
+  Public demos using a server-held shared key are outside this clearance.
+- The [Tavily platform terms](https://www.tavily.com/terms), reviewed
+  2026-12-26 and updated 2026-05-04, were accepted by the project owner for
+  this local BYOK use only. Section 3.2 restricts disclosure of performance
+  information and unsupervised high-impact employment decisions; benchmarks
+  therefore remain private and the research workflow is not an employment
+  decision system.
+- [Exa's terms](https://exa.ai/assets/Exa_Labs_Terms_of_Service.pdf) sections
+  4.1 and 4.2 were accepted by the project owner for this local BYOK use,
+  subject to the ephemeral-content and attribution controls above. Operators
+  remain responsible for their applicable account-specific terms.
+- [Exa's privacy policy](https://exa.ai/privacy-policy) says queries should not
+  contain personal information and describes model improvement using query
+  data, subject to applicable customer agreements. Its
+  [zero-data-retention documentation](https://exa.ai/docs/admin/security/zero-data-retention.md)
+  describes availability by plan and product; do not assume it is enabled.
+- Search approval discloses returned snippets and binds to the exact query and
+  provider. Full-text retrieval requires a separate approval of each URL.
+  Candidate information must not be included in search queries.
+- Keep benchmark results local and gitignored. Vendor-side answers and
+  summaries are disabled. Retrieved full text and snippets are ephemeral
+  session data, purged with the in-memory run and never written to a database
+  or file by this workflow.
+
+The separate [benchmark](../benchmarks/validate_providers.py) defaults to a
+dry run; its `--live` mode requires both keys in the local `.env`. It presents all
+remaining exact queries grouped by company and provider for one interactive
+approval. After searching, it presents all proposed official-domain URLs,
+titles, and available snippets for a separate extraction approval.
+It saves metadata, lengths, and estimates only in ignored `benchmarks/`
+outputs, never page text or snippets. The two providers run as independent
+sessions, each limited to four searches and three extracted URLs per company.
+The saved results include titles, URLs, snippet lengths, and extraction
+lengths, but not the source text needed to assess factual relevance or
+grounded answer quality. Those remain unevaluated; an official-domain hit is
+not proof that a result answers a research question.
+After a restart, previously displayed Tavily snippets are unavailable because
+they are not saved; URLs with missing snippets are clearly marked and included
+only if the operator approves the extraction batch. Declining a batch makes no
+calls for that batch. Uncertain requests are recorded and not automatically
+repeated. The
+[fixture](../benchmarks/companies.json) contains the project owner's proposed
+companies; size classifications are not independently verified.
+
+To use the new batch flow while an older run is waiting for input, stop it
+with Ctrl+C and restart from the repository root:
+
+```sh
+uv run --no-sync python benchmarks/validate_providers.py --live
+```
+
+Completed requests are retained. If a request was interrupted while in
+flight, its outcome is uncertain and the benchmark stops rather than retrying.
 
 ### Jooble Greece
 

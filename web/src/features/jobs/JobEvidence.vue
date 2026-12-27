@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookmarkCheck, BookmarkPlus, RotateCw } from '@lucide/vue'
+import { BookmarkCheck, BookmarkPlus, RotateCw, Search } from '@lucide/vue'
 import IconButton from '@/shared/IconButton.vue'
 import DetailsDialog from '@/shared/DetailsDialog.vue'
 import type { Provider } from '@/api/types/responses'
@@ -15,22 +15,36 @@ const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.
 
 <template>
   <DetailsDialog title="Job details" @close="emit('close')">
-    <p v-if="failed" role="alert">Source evidence could not be loaded. <IconButton :icon="RotateCw" label="Retry job details" @click="loadDetail" /></p>
+    <p v-if="failed" role="alert">Source evidence could not be loaded. <IconButton :icon="RotateCw" label="Retry job details" plain @click="loadDetail" /></p>
     <template v-else-if="detail">
       <h3>{{ listingText(detail.job.title) }} · {{ detail.job.company ? listingText(detail.job.company) : 'Company unavailable' }}</h3>
-      <p v-if="detail.current_display?.eligibility_text">
-        Eligible locations: {{ listingText(detail.current_display.eligibility_text) }}
-        · {{ providerName(detail.current_display.display_provider_id, providers) }}
-      </p>
-      <p v-if="detail.job.company?.trim()">
-        <IconButton
-          :icon="isSaved(detail.job.company) ? BookmarkCheck : BookmarkPlus"
-          label="Save company to watchlist"
-          :tooltip="isSaved(detail.job.company) ? 'Remove company from watchlist' : 'Save company to watchlist'"
-          :aria-pressed="isSaved(detail.job.company)"
-          @click="setSaved(detail.job.company, !isSaved(detail.job.company))"
-        />
-      </p>
+      <div
+        v-if="detail.current_display?.eligibility_text || detail.job.company?.trim()"
+        class="job-meta-row"
+      >
+        <span v-if="detail.current_display?.eligibility_text" class="eligibility-text">
+          Eligible locations: {{ listingText(detail.current_display.eligibility_text) }}
+          · {{ providerName(detail.current_display.display_provider_id, providers) }}
+        </span>
+        <span v-if="detail.job.company?.trim()" class="job-actions">
+          <IconButton
+            :icon="isSaved(detail.job.company) ? BookmarkCheck : BookmarkPlus"
+            label="Save company to watchlist"
+            :tooltip="isSaved(detail.job.company) ? 'Remove company from watchlist' : 'Save company to watchlist'"
+            :aria-pressed="isSaved(detail.job.company)"
+            plain
+            @click="setSaved(detail.job.company, !isSaved(detail.job.company))"
+          />
+          <IconButton
+            :icon="Search"
+            label="Research company"
+            tooltip="Research company"
+            :href="`/company-research/${props.jobId}`"
+            class="research-link"
+            plain
+          />
+        </span>
+      </div>
       <p v-if="storageError" role="alert">{{ storageError }}</p>
       <p v-if="!sourceGroups.length">No source listings are available.</p>
       <ul v-else class="source-list">
@@ -79,4 +93,21 @@ const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.
 }
 .source-date { display: block; color: var(--muted); font-size: .9rem; }
 .source-list summary { cursor: pointer; }
+.job-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .5rem;
+  margin-block: .75rem;
+  color: var(--muted);
+}
+.eligibility-text {
+  min-inline-size: 0;
+}
+.job-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: .15rem;
+  color: var(--text);
+}
 </style>

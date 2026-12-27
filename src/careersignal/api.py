@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -12,6 +14,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
+import httpx
 import psycopg
 from authlib.integrations.base_client.errors import (
     OAuthError,
@@ -27,9 +30,26 @@ from fastapi import (
 )
 from fastapi.responses import RedirectResponse, Response
 from psycopg import Connection
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from starlette.middleware.sessions import SessionMiddleware
 
+from careersignal.assistant_search import (
+    CandidateTitlesChanged,
+    CloudConsentRequired,
+    InvalidCandidateTitle,
+    InvalidModelResponse,
+    SearchContext,
+    SearchDependencies,
+    TitleConsentRequired,
+    TooManyTitles,
+    search_jobs,
+)
 from careersignal.candidate_auth import (
     AuthConfigurationError,
     GoogleAuthSettings,
@@ -50,17 +70,36 @@ from careersignal.candidate_profile_repository import (
     account_exists,
     create_or_get_account,
     delete_account,
+    get_ai_preference,
     get_profile,
+    save_ai_preference,
     save_profile,
 )
 from careersignal.candidate_skill_catalog import CANDIDATE_SKILL_CATALOG
+from careersignal.company_research_api import create_company_research_router
+from careersignal.company_research_generation import (
+    configured_company_research_generation,
+)
+from careersignal.company_research_providers import (
+    configured_company_research_service,
+)
 from careersignal.cv_import import preview_cv
 from careersignal.cv_worker import MAX_FILE
 from careersignal.data_quality import quality_report
+from careersignal.job_repository import get_canonical_job
+from careersignal.llm_gateway import (
+    CloudflareSettings,
+    GenerationUnavailable,
+    OpenRouterSettings,
+    configured_ollama,
+    ollama_capable_models,
+    plan_job_search,
+)
 from careersignal.provider_status import ATTRIBUTION, provider_status
 from careersignal.read_models import (
     SALARY_SAMPLE_MINIMUM,
     JobFilters,
+    candidate_job_titles,
     count_current_jobs,
     current_career_guidance,
     current_career_roles,
@@ -74,6 +113,11 @@ from careersignal.read_models import (
     market_skill_relationships,
 )
 from careersignal.refresh import RefreshCoordinator, RefreshRun
+
+company_research_http_client = httpx.Client()
+company_research_ollama_client = httpx.Client(
+    follow_redirects=False, trust_env=False
+)
 
 
 async def scheduled_refresh(
@@ -114,6 +158,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 await scheduler
         if coordinator:
             await asyncio.to_thread(coordinator.close)
+        company_research_http_client.close()
+        company_research_ollama_client.close()
 
 
 app = FastAPI(title="CareerSignal", lifespan=lifespan)
@@ -135,6 +181,15 @@ app.add_middleware(
     max_age=43_200,
     same_site="lax",
     https_only=cookie_secure == "true",
+)
+
+company_research_service = configured_company_research_service(
+    client=company_research_http_client,
+    generation=configured_company_research_generation(
+        environ=os.environ,
+        client=company_research_http_client,
+        ollama_client=company_research_ollama_client,
+    ),
 )
 
 
@@ -223,6 +278,18 @@ def configured_google_auth() -> GoogleAuthSettings | None:
         raise HTTPException(503, str(error)) from error
 
 
+app.include_router(
+    create_company_research_router(
+        service_getter=lambda: company_research_service,
+        read_database=read_database,
+        authenticated_read_database=authenticated_read_database,
+        configured_google_auth_getter=configured_google_auth,
+        job_lookup_getter=lambda: get_canonical_job,
+        profile_lookup_getter=lambda: get_profile,
+    )
+)
+
+
 def disable_response_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
@@ -237,12 +304,13 @@ def require_current_account(database: Database, request: Request) -> UUID:
 
 
 class CandidateCareerRole(BaseModel):
-    """A current role group with description evidence coverage."""
+    """A role group with healthy and retained degraded-source counts."""
 
     value: str
     label: str
     jobs: int
     covered_jobs: int
+    degraded_jobs: int
     oldest_observation: datetime
     latest_observation: datetime
 
@@ -275,6 +343,7 @@ class CandidateCareerPath(BaseModel):
     label: str
     jobs: int
     covered_jobs: int
+    degraded_jobs: int
     oldest_observation: datetime
     latest_observation: datetime
     skills: list[CandidateCareerSkill]
@@ -360,6 +429,24 @@ class CandidateProfileData(BaseModel):
         if "\x00" in value:
             raise ValueError("Text fields must not contain null characters.")
         return value
+
+
+class AiPreference(BaseModel):
+    """A destination preference, not permission to send data."""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["cloud", "ollama"] = "cloud"
+    model: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def valid_selection(self) -> "AiPreference":
+        if (
+            "\x00" in self.model
+            or (self.provider == "cloud" and self.model != "")
+            or (self.provider == "ollama" and not self.model.strip())
+        ):
+            raise ValueError("Select a valid model for the chosen provider.")
+        return self
 
 
 @app.get("/api/v1/auth/session")
@@ -449,6 +536,9 @@ def logout(
 ) -> None:
     """End the local browser session after CSRF validation."""
     require_csrf(request, x_csrf_token)
+    scope = request.session.get("company_research_scope")
+    if isinstance(scope, str):
+        company_research_service.clear_scope(scope)
     request.session.clear()
     response.status_code = 204
     disable_response_cache(response)
@@ -458,6 +548,37 @@ def logout(
 def candidate_profile_skills() -> list[str]:
     """List skills available for explicit candidate profile selection."""
     return list(CANDIDATE_SKILL_CATALOG)
+
+
+@app.get("/api/v1/settings/ai", response_model=AiPreference)
+def ai_preference(
+    request: Request, response: Response, database: CandidateReadDatabase
+) -> AiPreference:
+    disable_response_cache(response)
+    account_id = require_current_account(database, request)
+    preference = get_ai_preference(database, account_id)
+    return (
+        AiPreference.model_validate(preference)
+        if preference
+        else AiPreference()
+    )
+
+
+@app.put("/api/v1/settings/ai", response_model=AiPreference)
+def update_ai_preference(
+    preference: AiPreference,
+    request: Request,
+    response: Response,
+    database: CandidateWriteDatabase,
+    x_csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> AiPreference:
+    disable_response_cache(response)
+    require_csrf(request, x_csrf_token)
+    account_id = require_current_account(database, request)
+    save_ai_preference(
+        database, account_id, preference.provider, preference.model
+    )
+    return preference
 
 
 @app.get(
@@ -565,7 +686,7 @@ def fictional_candidate_career_roles(
     database: ReadDatabase,
     q: Annotated[str, Query(max_length=120)] = "",
 ) -> list[CandidateCareerRole]:
-    """List or search current healthy roles with usable skill descriptions."""
+    """List roles with usable skill evidence from eligible source snapshots."""
     query = q.strip()
     if "\x00" in query:
         raise HTTPException(
@@ -846,6 +967,216 @@ def fictional_candidate_skill_investment(
         newly_matching=count("newly_matching"),
         examples=examples,
     )
+
+
+class AssistantSearchRequest(BaseModel):
+    """One explicitly approved search and its recent question context."""
+
+    model_config = ConfigDict(extra="forbid")
+    questions: list[str] = Field(min_length=1, max_length=5)
+    cloud_approved: bool
+    title_cloud_approved: bool = False
+    provider: Literal["cloud", "ollama"] = "cloud"
+    local_approved: bool = False
+    model: str = Field(default="", max_length=200)
+    dry_run: bool = False
+
+    @model_validator(mode="after")
+    def approved_provider(self) -> "AssistantSearchRequest":
+        if self.provider == "cloud" and not self.cloud_approved:
+            raise ValueError("Cloud AI requires consent")
+        if self.provider == "ollama" and (
+            not self.local_approved or not self.model.strip()
+        ):
+            raise ValueError("Ollama requires consent and a model")
+        return self
+
+    @field_validator("questions")
+    @classmethod
+    def valid_questions(cls, questions: list[str]) -> list[str]:
+        if any(
+            not q.strip() or len(q) > 500 or "\x00" in q for q in questions
+        ):
+            raise ValueError("Questions must be 1–500 characters")
+        return [q.strip() for q in questions]
+
+
+_assistant_requests: dict[UUID, float] = {}
+_assistant_lock = threading.Lock()
+_assistant_safe_errors = frozenset(
+    {
+        "OpenRouter rejected the API key",
+        "OpenRouter denied the request; check account settings",
+        "OpenRouter rejected the request due to account limits",
+        "OpenRouter rate limit reached; try again later",
+        "OpenRouter account rate limit reached; wait and retry",
+        "The free model is busy; wait and retry",
+        "OpenRouter or its model is rate-limited; wait and retry",
+        "The selected free model is currently unavailable",
+        "OpenRouter is unavailable; try again later",
+        "No eligible free model is available",
+        "Configured model must be free",
+        "Model could not plan this search",
+        "Model catalog is unavailable",
+        "Cloudflare Workers AI is not configured",
+        "Cloudflare Workers AI rejected the API token or permissions",
+        "Cloudflare Workers AI did not return the required search tool call",
+        "Cloudflare Workers AI free quota or request rate limit reached; "
+        "wait and retry",
+        "Cloudflare Workers AI is unavailable; try again later",
+        "Cloudflare Workers AI returned an invalid response",
+        "Cloudflare Workers AI did not return the required search tool call; "
+        "OpenRouter backup is rate-limited; wait and retry.",
+        "Cloudflare Workers AI did not return the required search tool call; "
+        "OpenRouter backup could not complete the search.",
+        "Cloudflare Workers AI was rate-limited; OpenRouter backup is "
+        "rate-limited; wait and retry.",
+        "Cloudflare Workers AI was rate-limited; OpenRouter backup could not "
+        "complete the search.",
+        "Ollama configuration is invalid or missing",
+        "Ollama is unavailable or returned an invalid response",
+        "Select an installed Ollama model",
+        "Ollama could not complete the search; check model tool support",
+    }
+)
+
+
+@app.get("/api/v1/assistant/ollama/models")
+def assistant_ollama_models(
+    capability: Literal["tools", "completion"] = "tools",
+) -> dict[str, list[str] | int]:
+    """List installed models reporting the requested capability."""
+    try:
+        settings = configured_ollama(os.environ)
+        with httpx.Client(follow_redirects=False, trust_env=False) as client:
+            models, unverified, installed = ollama_capable_models(
+                settings, client=client, capability=capability
+            )
+            return {
+                "models": models,
+                "unverified_count": unverified,
+                "installed_count": installed,
+            }
+    except GenerationUnavailable as error:
+        raise HTTPException(503, str(error)) from None
+
+
+@app.post("/api/v1/assistant/search")
+def assistant_search(
+    payload: AssistantSearchRequest,
+    request: Request,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> dict[str, object]:
+    """Plan one read-only job search; never accept model-supplied SQL."""
+    origin = request.headers.get("origin", "")
+    allowed_origin = os.getenv(
+        "CAREERSIGNAL_WEB_ORIGIN", "http://127.0.0.1:5173"
+    ).rstrip("/")
+    if origin.rstrip("/") != allowed_origin:
+        raise HTTPException(403, "Assistant requests require the local UI")
+    cloudflare_settings = CloudflareSettings(
+        account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
+        api_token=os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
+        free_plan_confirmed=(
+            os.getenv(
+                "CAREERSIGNAL_CLOUDFLARE_FREE_PLAN_CONFIRMED", ""
+            ).lower()
+            == "true"
+        ),
+    )
+    if payload.dry_run:
+        return {
+            "dry_run": True,
+            "provider": (
+                "ollama"
+                if payload.provider == "ollama"
+                else "cloudflare_workers_ai"
+                if cloudflare_settings.enabled
+                else "openrouter"
+            ),
+        }
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if (
+        payload.provider == "cloud"
+        and not key
+        and not cloudflare_settings.enabled
+    ):
+        raise HTTPException(503, "OpenRouter API key is not configured")
+    with _assistant_lock:
+        now = time.monotonic()
+        for old_key, created in list(_assistant_requests.items()):
+            if now - created > 900:
+                del _assistant_requests[old_key]
+        if idempotency_key in _assistant_requests:
+            raise HTTPException(409, "This request was already submitted")
+        if len(_assistant_requests) >= 1000:
+            raise HTTPException(503, "Assistant is busy; try again later")
+        _assistant_requests[idempotency_key] = now
+    settings = OpenRouterSettings(
+        api_key=key,
+        model=os.getenv("CAREERSIGNAL_OPENROUTER_MODEL", "").strip(),
+        cloud_enabled=True,
+    )
+    try:
+        ollama = (
+            configured_ollama(os.environ, payload.model)
+            if payload.provider == "ollama"
+            else None
+        )
+        with httpx.Client(
+            follow_redirects=False, trust_env=ollama is None
+        ) as client:
+            return search_jobs(
+                SearchContext(
+                    questions=payload.questions,
+                    cloud_approved=payload.cloud_approved,
+                    title_cloud_approved=payload.title_cloud_approved,
+                    settings=settings,
+                    cloudflare=cloudflare_settings,
+                    client=client,
+                    ollama=ollama,
+                ),
+                SearchDependencies(
+                    read_database=read_database,
+                    candidate_titles=candidate_job_titles,
+                    count_jobs=count_current_jobs,
+                    current_jobs=current_jobs,
+                    plan=plan_job_search,
+                ),
+            )
+    except TitleConsentRequired:
+        raise HTTPException(
+            403, "Cloud job-title matching requires consent."
+        ) from None
+    except CloudConsentRequired:
+        raise HTTPException(403, "Cloud AI requires consent.") from None
+    except TooManyTitles:
+        raise HTTPException(
+            422,
+            "Too many candidate job titles for cloud matching; "
+            "narrow your search and try again.",
+        ) from None
+    except InvalidCandidateTitle:
+        raise HTTPException(
+            422,
+            "A candidate job title cannot be sent for matching; "
+            "narrow your search and try again.",
+        ) from None
+    except CandidateTitlesChanged:
+        raise HTTPException(
+            409, "Job titles changed during matching; try again."
+        ) from None
+    except GenerationUnavailable as error:
+        detail = str(error)
+        if detail not in _assistant_safe_errors:
+            detail = (
+                "The assistant could not plan this search. Please try again."
+            )
+        raise HTTPException(503, detail) from None
+    except InvalidModelResponse:
+        raise HTTPException(
+            503, "The assistant could not plan this search. Please try again."
+        ) from None
 
 
 @app.get("/api/v1/jobs")

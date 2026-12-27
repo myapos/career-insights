@@ -14,13 +14,20 @@ import SettingsMenu from '@/features/candidate/SettingsMenu.vue'
 import MyAccount from '@/features/candidate/MyAccount.vue'
 import CandidateProfile from '@/features/candidate/CandidateProfile.vue'
 import CompanyWatchlist from '@/features/watchlist/CompanyWatchlist.vue'
+import JobAssistant from '@/features/assistant/JobAssistant.vue'
+import CompanyResearch from '@/features/company-research/CompanyResearch.vue'
+import AiSettings from '@/features/candidate/AiSettings.vue'
+import { useAiPreference } from '@/shared/utils/aiPreference'
 
 const {
   summary, providers, marketError, loadMarket, refreshRevision,
-  refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, title,
+  refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, isCompanyResearch, title,
 } = useDashboard(window.location.pathname)
+const isJobSearch = !isMarket && !isWatchlist && !isCandidate && !isAccount && !isCompanyResearch
 document.title = title
+const companyResearchJobId = window.location.pathname.split('/').filter(Boolean).at(-1) ?? ''
 const { theme, toggle } = useTheme()
+void useAiPreference().load()
 
 function reloadAfterSignOut() {
   window.location.reload()
@@ -45,11 +52,19 @@ function reloadAfterSignOut() {
   </header>
 
   <main class="frame">
-    <div class="page-heading">
+    <div v-if="!isCompanyResearch" class="page-heading">
       <h1>{{ isAccount ? 'Settings' : isCandidate ? 'Candidate profile' : isWatchlist ? 'Company watchlist' : isMarket ? 'Market intelligence' : 'Job market' }}</h1>
-      <RefreshControls v-if="!isWatchlist && !isCandidate && !isAccount" :providers="providers" @finished="refreshDashboard" />
+      <RefreshControls v-if="isMarket" :providers="providers" @finished="refreshDashboard" />
     </div>
-    <MarketSummary v-if="summary && !isMarket" :summary="summary" />
+    <div v-if="isJobSearch" class="job-summary-row">
+      <div v-if="summary" class="job-market-summary">
+        <MarketSummary :summary="summary" />
+      </div>
+      <div class="job-refresh-controls">
+        <RefreshControls :providers="providers" @finished="refreshDashboard" />
+      </div>
+    </div>
+    <MarketSummary v-else-if="summary && !isMarket" :summary="summary" />
     <RetryAlert
       v-if="marketError"
       :severity="summary || providers ? 'warning' : 'error'"
@@ -83,12 +98,14 @@ function reloadAfterSignOut() {
     <CompanyWatchlist v-else-if="isWatchlist" />
     <div v-else-if="isAccount" class="settings-page">
       <MyAccount />
+      <AiSettings />
       <section id="appearance" class="panel appearance" aria-labelledby="appearance-heading">
         <h2 id="appearance-heading">Appearance</h2>
         <ThemeToggle :theme="theme" @toggle="toggle" />
       </section>
     </div>
     <CandidateProfile v-else-if="isCandidate" @signed-out="reloadAfterSignOut" />
+    <CompanyResearch v-else-if="isCompanyResearch" :job-id="companyResearchJobId" />
     <JobBrowser
       v-else
       :providers="providers"
@@ -97,6 +114,7 @@ function reloadAfterSignOut() {
       :refresh-revision="refreshRevision"
     />
   </main>
+  <JobAssistant :providers="providers" />
 </template>
 
 <style scoped>
@@ -145,6 +163,19 @@ main {
   margin-block-end: 1rem;
 }
 .page-heading h1 { margin-block-end: 0; }
+.job-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem 1rem;
+  margin-block-end: 1rem;
+}
+.job-market-summary { flex: 1 1 auto; min-width: 0; }
+.job-market-summary :deep(.market-snapshot) { margin-block-end: 0; }
+.job-refresh-controls {
+  margin-inline-start: auto;
+}
 
 .workspace {
   display: grid;

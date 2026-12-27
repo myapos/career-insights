@@ -1,0 +1,12 @@
+[
+  {"name": "Stripe", "domain": "stripe.com", "category": "large"},
+  {"name": "Shopify", "domain": "shopify.com", "category": "large"},
+  {"name": "Atlassian", "domain": "atlassian.com", "category": "large"},
+  {"name": "Linear", "domain": "linear.app", "category": "mid-market"},
+  {"name": "PostHog", "domain": "posthog.com", "category": "mid-market"},
+  {"name": "Retool", "domain": "retool.com", "category": "mid-market"},
+  {"name": "Supabase", "domain": "supabase.com", "category": "mid-market"},
+  {"name": "Basecamp", "domain": "basecamp.com", "category": "small"},
+  {"name": "Buttondown", "domain": "buttondown.com", "category": "small"},
+  {"name": "Tuple", "domain": "tuple.app", "category": "small"}
+]

@@ -76,6 +76,12 @@ Execution progress is maintained separately in [STATUS.md](STATUS.md). The roadm
 - Keep psycopg and explicit SQL for analytics queries, including salary statistics and skill evidence. After splitting the read model, evaluate SQLAlchemy ORM when candidate profiles, saved skills, or preferences introduce related records that would benefit from ORM mapping. Evaluate SQLAlchemy Core if composing optional filters becomes difficult to maintain.
 - Preserve API and CLI contracts, source provenance, filters, and aggregate counts. Keep existing backend tests and their assertions as code moves. Run the full suite against disposable PostgreSQL with the restricted application role, including API contracts, pagination, and aggregate-to-drill-down checks.
 
+### Pending backend file and module refactors
+
+Track the larger modules separately in [the backend refactor backlog](BACKEND_REFACTORING.md).
+The list is ordered to preserve current behavior and refactor boundaries before
+adding new features.
+
 ## Phase 5 — Candidate profile and matching
 
 **Outcomes**
@@ -95,13 +101,19 @@ Execution progress is maintained separately in [STATUS.md](STATUS.md). The roadm
 
 **Outcomes**
 
-- Provider-agnostic LLM gateway with Ollama default, structured outputs, capability policy, and usage tracking.
+- Provider-agnostic LLM gateway with explicitly selected Ollama for assistant search, research answers, and cover-letter previews, or configured Cloudflare Workers AI with OpenRouter free-model backup for selected failures, structured outputs, capability policy, and usage tracking. See [ADR 0022](adr/0022-cloudflare-first-assistant-routing.md) and [ADR 0027](adr/0027-explicit-ollama-assistant-routing.md) and [ADR 0028](adr/0028-ollama-research-generation.md).
+- Account-scoped AI provider/model preference shared by assistants, brought forward from Phase 7; per-capability approval remains separate. See [ADR 0029](adr/0029-shared-ai-preference.md).
+- Assistant-search path: pass question context and the typed filter schema to the consented model. For role matching, send only bounded candidate job titles under explicit consent; validate selected identifiers and apply exact title selections and other filters with deterministic local SQL. Disclose unsupported criteria, model selection, and matching limitations. See [ADR 0024](adr/0024-cloud-title-matching.md).
 - Bounded LangGraph workflows for research/advice where stateful reasoning is justified.
 - Grounded conversational assistant with natural-language job/market queries, contextual follow-ups, references to underlying records, privacy-aware conversation history, and streaming responses.
 - Typed tools, conditional/parallel routing, persistent checkpoints, resumability, bounded loops, verification, error recovery, SSE progress, approval interrupts, and an execution view for debugging.
-- Langfuse deployment/configuration, prompt versioning, golden datasets, model/provider comparison, latency benchmarks, and regression evaluation harness.
+- Langfuse deployment/configuration, prompt versioning, golden datasets, model/provider comparison, latency benchmarks, and regression evaluation harness. Evaluate interpretation against exact filter fields and unsupported criteria; keep live-provider evaluation opt-in and separate from deterministic offline tests.
 
 **Possible candidate-assistant use cases**
+
+Start with conversational job search over existing data. Add on-demand company
+research and candidate-specific capabilities in later Phase 6 steps, subject to
+their source, privacy, and approval controls. See [ADR 0020](adr/0020-phase-6-inference-and-workflow-order.md).
 
 These are ideas for Phase 6 exploration, not additional exit-gate commitments.
 Prefer existing deterministic services for facts and counts; use an assistant

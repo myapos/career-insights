@@ -2,6 +2,8 @@
 import { createApp } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MyAccount from '@/features/candidate/MyAccount.vue'
+import { useAiPreference } from '@/shared/utils/aiPreference'
+import { useJobAssistant } from '@/features/assistant/utils/useJobAssistant'
 import * as api from '@/api/client'
 
 describe('My Account', () => {
@@ -9,9 +11,9 @@ describe('My Account', () => {
   let app: ReturnType<typeof createApp>
 
   function mount(authenticated: boolean) {
-    vi.spyOn(api, 'get').mockResolvedValue({
-      enabled: true, authenticated, csrf_token: authenticated ? 'token' : null,
-    })
+    vi.spyOn(api, 'get').mockImplementation(async (path) => path === '/settings/ai'
+      ? { provider: 'ollama', model: 'fixture' }
+      : { enabled: true, authenticated, csrf_token: authenticated ? 'token' : null })
     app = createApp(MyAccount)
     app.mount(host)
   }
@@ -42,4 +44,28 @@ describe('My Account', () => {
     await vi.waitFor(() => expect(host.textContent).toContain('Signed out'))
     expect(logout).toHaveBeenCalledWith('/auth/logout', 'token')
   })
+
+  it.each(['sign out', 'delete profile'])(
+    'should clear the shared AI session and assistant approval after %s',
+    async (action) => {
+      vi.spyOn(api, 'postWithCsrf').mockResolvedValue(undefined)
+      vi.spyOn(api, 'deleteWithCsrf').mockResolvedValue(undefined)
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const save = vi.spyOn(api, 'putJsonWithCsrf')
+      mount(true)
+      const preference = useAiPreference()
+      await preference.load()
+      expect(preference.preference.value).toEqual({ provider: 'ollama', model: 'fixture' })
+      const assistant = useJobAssistant()
+      assistant.consent.value = true
+      await vi.waitFor(() => expect(host.textContent).toContain('Signed in with Google'))
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${action === 'sign out' ? 'Sign out' : 'Delete profile'}"]`)!.click()
+      await vi.waitFor(() => expect(host.textContent).toContain('Signed out'))
+      expect(preference.authenticated.value).toBe(false)
+      expect(preference.preference.value).toEqual({ provider: 'cloud', model: '' })
+      expect(assistant.consent.value).toBe(false)
+      await preference.save({ provider: 'ollama', model: 'fixture' })
+      expect(save).not.toHaveBeenCalled()
+    },
+  )
 })

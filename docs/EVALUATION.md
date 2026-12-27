@@ -1,5 +1,76 @@
 # Deduplication baseline
 
+## Phase 6 local BYOK provider gate — 2026-12-26
+
+**Provider & Source-Rights Exit Gate: VERIFIED (Local BYOK Mode)** by
+project-owner sign-off on 2026-12-26. This is limited to users' own local
+Tavily/Exa API keys; it does not authorize shared-key resale or multi-tenant
+redistribution. The live application flag,
+`CAREERSIGNAL_LIVE_RESEARCH_ENABLED`, defaults to `false`. Enabling live use
+also requires the selected provider key. The project owner updated the sign-off on 2026-12-26 to cover open-web Stage 1 discovery and user-approved Stage 2 retrieval for local-first BYOK usage, enforced by `robots.txt`-compliant APIs, pre-request public DNS/URL safety checks, and ephemeral session-only retention of raw page text.
+
+Search requires approval of the exact provider and query; each URL requires a
+separate approval before Exa Contents. The adapter verifies the exact
+URL safety and public DNS resolution immediately before Contents.
+Tavily uses its bounded search snippet and sends `include_answer=False` and
+`include_raw_content=False`; Exa search requests no Contents or summary. There
+is no automatic fallback: switching to Exa requires a distinct approved run.
+
+Each external operation uses a deterministic SHA-256 key derived from the
+research run ID, stage, provider, and canonical payload. Successful response
+objects are cached in memory for that run only; failed operations are not
+cached. Structured audit events are attached to the workflow state and include
+the operation key, provider, endpoint, target hosts, mode, outcome, and
+reported credits when available. They omit API keys, query text, candidate
+fields, and response bodies. Open-web search records an empty target-host list
+because no target domains are specified; Exa Contents records its approved
+target host. Excerpts and cache entries are purged when the
+run is cleared, cancelled, expires, or the process exits. Benchmark reports
+remain local and Git-ignored.
+
+Run `uv run --no-sync pytest -q tests/test_company_research_providers.py` for
+offline MockTransport tests covering idempotency, audit data, DNS rejection,
+dry-run defaults, live-flag wiring, and separate approval stages. These tests
+send no live provider requests and do not establish factual grounding or
+publisher permission beyond the recorded owner clearance.
+
+## Phase 6 company-research citation-ID checks
+
+Run
+`uv run --no-sync pytest -q tests/test_company_research.py`
+for deterministic
+fictional citation-ID cases. The fixtures check citation identifiers,
+unsupported citations, dry-run behavior, approval interrupts, session
+isolation, retry safety, and URL policy. The evaluator's
+`unsupported_claim_count` currently counts unexpected citation identifiers,
+not unsupported claims. It cannot determine whether answer text is entailed
+by evidence. The checks do not establish factual grounding, live URL/redirect
+safety, or provider retrieval accuracy.
+
+Run `uv run --no-sync pytest -q tests/test_company_research_providers.py` for
+offline Tavily and Exa request, source-scope, approval, failure and attribution
+contracts using synthetic responses. These tests do not send live requests,
+verify actual provider behavior, establish source rights, or measure grounding.
+
+## Phase 6 assistant interpretation evaluation
+
+The opt-in live assistant interpretation evaluation uses only synthetic cases;
+see the invocation and scope in the [README](../README.md#job-search-assistant).
+On 2026-12-25, Cloudflare Workers AI model
+`@cf/google/gemma-4-26b-a4b-it` initially scored 5/10 exact cases (50%) and
+81/90 exact fields (90%). After refining role, eligibility, and unsupported
+criteria guidance and making the employer-country fixture explicit, a rerun
+scored 10/10 exact cases and 90/90 exact fields. The 10/10 result is a single
+live run, not a reproducible provider guarantee; model results can vary.
+
+## Phase 6 Job assistant manual check
+
+On 2026-12-26, the project owner confirmed that the Job assistant has been
+manually tested. This is qualitative confirmation only: no test protocol,
+scenarios, provider/model, or outcomes were recorded. It does not establish
+coverage of individual routing/fallback cases or replace the structured
+synthetic evaluation above.
+
 Run `uv run --no-sync python -m careersignal dedup-evaluate` to reproduce this report. The evaluation uses eight fictional vacancy pairs and the `deterministic-v1` rules.
 
 | Metric                      |     Result |
@@ -86,6 +157,63 @@ language-specific context to avoid ordinary usage. Run
 Refresh Jobicy observations to apply v7 to current stored evidence; existing
 source records are not rewritten until a new provider observation is saved.
 
+## Broader skill-extraction evaluation
+
+This is supplementary Phase 5 evidence, not an exit-gate requirement. The
+approved synthetic ranking and quality evaluation passed on 2026-12-24; no
+additional sampling is required to keep Phase 5 complete.
+
+Use
+`uv run --no-sync python scripts/evaluation/evaluate_skill_extraction.py /path/to/labels.jsonl`
+to compare the local extractor against a manually labeled JSONL dataset. Each
+line must contain an opaque `id`, a `description`, and `expected_skills` using
+canonical labels from the skill vocabulary. An optional `source` field groups
+metrics by provider or dataset cohort. The report includes overall and
+per-source precision, recall, F1, exact-set accuracy, per-skill scores, and
+mismatch IDs with missing/unexpected labels. It does not print descriptions or
+make network requests.
+
+Example record:
+
+```json
+{
+  "id": "sample-001",
+  "source": "provider-a",
+  "description": "<p>Build Python services</p>",
+  "expected_skills": ["Python"]
+}
+```
+
+Only use descriptions that are permitted for this purpose. Keep real provider
+data and generated reports outside the repository unless redistribution is
+explicitly allowed. Labels should be assigned by human review against the
+versioned taxonomy; the report measures whether a skill is present in each
+description, not mention frequency or required/preferred classification. A
+small exploratory real-description sample is described below; no broader
+sample is planned for this phase.
+
+### Assistant-reviewed Jobicy description sample — 2026-12-25
+
+With explicit operator consent, one bounded Jobicy API page was sampled for
+20 descriptions and Cloudflare Workers AI
+(`@cf/google/gemma-4-26b-a4b-it`) generated draft labels. The assistant then
+reviewed extractor/model disagreements against the text and taxonomy,
+corrected five draft label sets, and reran the local evaluator. The
+comparison scored 17/20 exact sets (85%), with 24 true positives, 3 false
+positives, 0 false negatives, 88.9% precision, 100% recall, and 94.1% micro
+F1. Remaining false positives were contextual: “Product Management” used as
+a team name, “excel” used as a verb, and “Project Manager” used as a job title.
+
+Descriptions and both label files remain in mode-restricted files under the
+user's local data directory, not in the repository. This is a real-description
+sample and useful error analysis, but **not human-verified ground truth**: draft
+labels were AI-generated, and adjudication was performed by the assistant after
+seeing extractor disagreements. The sample is small, from one page and one
+provider, and is not representative. Treat the metrics as exploratory rather
+than a formal accuracy claim or a basis for saying the extractor is generally
+“good to go.” Independent human review of labels and a larger stratified sample
+remain necessary for a defensible accuracy estimate.
+
 ## Phase 5 quality evaluation and verification
 
 Phase 5 evaluation combines repeatable PostgreSQL fixtures, frontend and API
@@ -131,18 +259,18 @@ evidence directly: it does not evaluate extraction from actual descriptions,
 UI wording, or end-to-end HTTP and browser behavior. These small, deliberately
 simple synthetic cases do not estimate real-world relevance or hiring outcomes.
 
-| Fictional profile | Returned | Skill overlap in top results | Target role in top results | 8/10 result |
-| --- | ---: | ---: | ---: | --- |
-| Data, Python/SQL | 20 | 10/10 | 7/10 | Pass |
-| Data, Germany/full-time | 2 | 2/2 | 1/2 | Inconclusive |
-| Frontend, JavaScript/React | 10 | 10/10 | 10/10 | Pass |
-| Frontend, Greece | 2 | 2/2 | 2/2 | Inconclusive |
-| Platform, full-time | 12 | 10/10 | 6/10 | Pass |
-| Platform, Germany | 7 | 7/7 | 3/7 | Inconclusive |
-| AI/ML, Python/PyTorch | 20 | 10/10 | 4/10 | Pass |
-| AI/ML, Greece/contract | 5 | 5/5 | 2/5 | Inconclusive |
-| Career change to frontend | 20 | 10/10 | 3/10 | Pass |
-| Rare skill, Germany/contract | 0 | 0/0 | 0/0 | Inconclusive |
+| Fictional profile            | Returned | Skill overlap in top results | Target role in top results | 8/10 result  |
+| ---------------------------- | -------: | ---------------------------: | -------------------------: | ------------ |
+| Data, Python/SQL             |       20 |                        10/10 |                       7/10 | Pass         |
+| Data, Germany/full-time      |        2 |                          2/2 |                        1/2 | Inconclusive |
+| Frontend, JavaScript/React   |       10 |                        10/10 |                      10/10 | Pass         |
+| Frontend, Greece             |        2 |                          2/2 |                        2/2 | Inconclusive |
+| Platform, full-time          |       12 |                        10/10 |                       6/10 | Pass         |
+| Platform, Germany            |        7 |                          7/7 |                        3/7 | Inconclusive |
+| AI/ML, Python/PyTorch        |       20 |                        10/10 |                       4/10 | Pass         |
+| AI/ML, Greece/contract       |        5 |                          5/5 |                        2/5 | Inconclusive |
+| Career change to frontend    |       20 |                        10/10 |                       3/10 | Pass         |
+| Rare skill, Germany/contract |        0 |                          0/0 |                        0/0 | Inconclusive |
 
 - **Initial baseline:** the first 48-listing fixture had five profiles with
   enough results to score and five inconclusive profiles. Its 38 of 66 target
@@ -182,18 +310,18 @@ eligible results to measure each threshold, but **does not provide independent
 examples**: the sample remains highly artificial, and its results do not
 measure real-world suitability or extraction accuracy.
 
-| Profile | Skill overlap, top 10 | Target role before / after, top 10 |
-| --- | ---: | ---: |
-| Data, Python/SQL | 10/10 | 10/10 → 10/10 |
-| Data, Germany/full-time | 10/10 | 10/10 → 10/10 |
-| Frontend, JavaScript/React | 10/10 | 10/10 → 10/10 |
-| Frontend, Greece | 10/10 | 10/10 → 10/10 |
-| Platform, full-time | 10/10 | 10/10 → 10/10 |
-| Platform, Germany | 10/10 | 10/10 → 10/10 |
-| AI/ML, Python/PyTorch | 10/10 | 10/10 → 10/10 |
-| AI/ML, Greece/contract | 10/10 | 0/10 → 10/10 |
-| Career change to frontend | 10/10 | 0/10 → 10/10 |
-| Data, Germany/contract | 10/10 | 10/10 → 10/10 |
+| Profile                    | Skill overlap, top 10 | Target role before / after, top 10 |
+| -------------------------- | --------------------: | ---------------------------------: |
+| Data, Python/SQL           |                 10/10 |                      10/10 → 10/10 |
+| Data, Germany/full-time    |                 10/10 |                      10/10 → 10/10 |
+| Frontend, JavaScript/React |                 10/10 |                      10/10 → 10/10 |
+| Frontend, Greece           |                 10/10 |                      10/10 → 10/10 |
+| Platform, full-time        |                 10/10 |                      10/10 → 10/10 |
+| Platform, Germany          |                 10/10 |                      10/10 → 10/10 |
+| AI/ML, Python/PyTorch      |                 10/10 |                      10/10 → 10/10 |
+| AI/ML, Greece/contract     |                 10/10 |                       0/10 → 10/10 |
+| Career change to frontend  |                 10/10 |                       0/10 → 10/10 |
+| Data, Germany/contract     |                 10/10 |                      10/10 → 10/10 |
 
 Across the ten profiles, all met the agreed 8/10 skill-overlap threshold and
 all met the new 8/10 target-role ranking target. There were 0 hard-filter

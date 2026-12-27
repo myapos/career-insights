@@ -5,6 +5,24 @@ import JobFilters from '@/features/jobs/JobFilters.vue'
 import { emptyQuery } from '@/features/jobs/utils/jobQuery'
 
 describe('clearable job filters', () => {
+  it('should render the search action without a button background or border', () => {
+    const host = document.createElement('div')
+    const app = createApp({
+      render: () =>
+        h(JobFilters, { activeQuery: emptyQuery, jobsLoading: false }),
+    })
+    app.mount(host)
+
+    try {
+      const search = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Search"]',
+      )!
+      expect(search.classList.contains('plain')).toBe(true)
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('should keep the active role group field editable after clearing its draft', async () => {
     const activeQuery = { ...emptyQuery, role_family: 'family:data-engineer' }
     const host = document.createElement('div')

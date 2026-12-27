@@ -1,0 +1,70 @@
+<script setup lang="ts">
+import { Copy } from '@lucide/vue'
+import { date } from '@/shared/utils/display'
+import IconButton from '@/shared/IconButton.vue'
+import type { AssistantTurn } from '@/features/assistant/types/assistant'
+
+defineProps<{ turns: AssistantTurn[] }>()
+const emit = defineEmits<{ openJob: [id: string, event: MouseEvent] }>()
+const exampleSearch = 'Find remote Python jobs in USA'
+
+async function copyExampleSearch() {
+  await navigator.clipboard.writeText(exampleSearch)
+}
+</script>
+
+<template>
+  <div class="history" :class="{ 'has-results': turns.length }" role="region" aria-label="Job search results" :tabindex="turns.length ? 0 : undefined" aria-live="polite" aria-relevant="additions">
+    <p v-if="!turns.length" class="example">
+      Try “{{ exampleSearch }}”
+      <IconButton :icon="Copy" label="Copy example search" plain hide-tooltip @click="copyExampleSearch" />.
+      Results use the listings currently stored in CareerSignal.
+    </p>
+    <article v-for="(turn, index) in turns" :key="index" class="turn">
+      <p><strong>You:</strong> {{ turn.question }}</p>
+      <p><strong>Search filters:</strong>
+        <span v-if="turn.result.filters.query"> company: {{ turn.result.filters.query }};</span>
+        <span v-if="turn.result.role_matching"> AI-selected job titles;</span>
+        <span v-if="turn.result.filters.skill"> skill: {{ turn.result.filters.skill }};</span>
+        <span v-if="turn.result.filters.location"> listing location: {{ turn.result.filters.location }};</span>
+        <span v-if="turn.result.filters.eligibility"> applicant eligibility: {{ turn.result.filters.eligibility }};</span>
+        <span v-if="turn.result.filters.work_policy"> work policy: {{ turn.result.filters.work_policy }};</span>
+        <span v-if="![turn.result.filters.query, turn.result.role_matching, turn.result.filters.skill, turn.result.filters.location, turn.result.filters.eligibility, turn.result.filters.work_policy].some(Boolean)"> none</span>
+      </p>
+      <details v-if="turn.result.role_matching">
+        <summary>AI-selected titles: {{ turn.result.role_matching.selected_titles.length }} of {{ turn.result.role_matching.candidate_count }} considered</summary>
+        <p>AI role matching may include or miss relevant titles. Only selected titles are counted.</p>
+        <ul><li v-for="title in turn.result.role_matching.selected_titles" :key="title">{{ title }}</li></ul>
+        <p v-for="(model, i) in turn.result.role_matching.models" :key="i">Title matching: {{ model.provider }} / {{ model.model }}<template v-if="model.cached"> · cached</template><template v-if="model.fallback_reason"> · {{ model.fallback_reason }}</template></p>
+      </details>
+      <p v-if="turn.result.filters.location">Listing location refers to the location recorded for the job, not necessarily the employer's headquarters.</p>
+      <p v-if="turn.result.filters.eligibility">Eligibility matches exact provider-reported regions. Broader regions and listings without eligibility information are excluded.</p>
+      <p v-if="turn.result.filters.unsupported.length">Could not filter by: {{ turn.result.filters.unsupported.join(', ') }}.</p>
+      <p>{{ turn.result.total }} matching stored listings. Showing up to 10; coverage may be incomplete. Filters above show what was applied.</p>
+      <p v-if="!turn.result.total && turn.result.filters.location && turn.result.filters.eligibility">No stored listing matched every filter. Listing location and applicant eligibility are separate constraints; remove one to broaden the search.</p>
+      <ul v-if="turn.result.jobs.length" class="results">
+        <li v-for="job in turn.result.jobs" :key="job.id">
+          <button class="result-link" type="button" aria-haspopup="dialog" @click="emit('openJob', job.id, $event)">{{ job.title }} at {{ job.company }}</button>
+          <small>{{ job.location_text || 'Location unspecified' }} · {{ job.work_policy || 'Work policy unspecified' }} · {{ job.display_provider_id }}<template v-if="job.observed_at"> · observed {{ date(job.observed_at) }}</template><template v-if="job.stale"> · stale</template></small>
+        </li>
+      </ul>
+      <small>Interpreted by {{ turn.result.provider }} / {{ turn.result.model }}<template v-if="turn.result.planning_cached"> · cached interpretation</template>. Results are from CareerSignal’s stored data.</small>
+      <small v-if="turn.result.fallback_reason">{{ turn.result.fallback_reason }}</small>
+    </article>
+  </div>
+</template>
+
+<style scoped>
+.history { overflow-y: auto; min-height: 0; margin-bottom: .5rem; overflow-wrap: anywhere; }
+.history > p { margin: 0; }
+.example { margin: 0; }
+.history.has-results { flex: 1 1 0; min-height: 8rem; }
+.history:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+.turn { border-top: 1px solid var(--border); padding-top: .7rem; margin-top: .7rem; }
+.results { padding-left: 1.2rem; }
+.results li { margin-bottom: .6rem; }
+.results small { display: block; }
+.result-link { padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; text-align: left; cursor: pointer; }
+.result-link:hover { text-decoration: underline; }
+small { color: var(--muted); font-size: .8rem; }
+</style>

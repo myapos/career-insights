@@ -49,6 +49,7 @@ const {
         label="Search"
         type="submit"
         align="end"
+        plain
       />
     </div>
     <details

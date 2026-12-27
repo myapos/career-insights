@@ -14,11 +14,12 @@ export function useDashboard(pathname: string) {
   const isWatchlist = path === '/watchlist'
   const isCandidate = path === '/candidate'
   const isAccount = path === '/account'
-  const title = `CareerSignal · ${isAccount ? 'My Account' : isCandidate ? 'Candidate' : isWatchlist ? 'Watchlist' : isMarket ? 'Market' : 'Jobs'}`
+  const isCompanyResearch = path.startsWith('/company-research/')
+  const title = `CareerSignal · ${isAccount ? 'My Account' : isCandidate ? 'Candidate' : isWatchlist ? 'Watchlist' : isCompanyResearch ? 'Company research' : isMarket ? 'Market' : 'Jobs'}`
 
   onMounted(() => {
-    if (!isWatchlist && !isCandidate && !isAccount) void loadMarket()
+    if (!isWatchlist && !isCandidate && !isAccount && !isCompanyResearch) void loadMarket()
   })
 
-  return { summary, providers, marketError, loadMarket, refreshRevision, refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, title }
+  return { summary, providers, marketError, loadMarket, refreshRevision, refreshDashboard, isMarket, isWatchlist, isCandidate, isAccount, isCompanyResearch, title }
 }

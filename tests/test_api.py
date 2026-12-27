@@ -4,7 +4,7 @@ import os
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -18,10 +18,20 @@ from careersignal.candidate_profile_repository import (
     account_exists,
     create_or_get_account,
     delete_account,
+    get_ai_preference,
     get_profile,
+    save_ai_preference,
     save_profile,
 )
+from careersignal.company_research import (
+    CompanyResearchService,
+    DraftPreview,
+    GeneratedAnswer,
+    RetrievedEvidence,
+    SearchSource,
+)
 from careersignal.cv_worker import MAX_FILE
+from careersignal.job_repository import CanonicalJob
 
 
 def _odt_document() -> bytes:
@@ -120,6 +130,7 @@ def test_skill_investment_validates_gap_and_returns_attribution(
         "label": "AI/ML Engineer",
         "jobs": 1,
         "covered_jobs": 1,
+        "degraded_jobs": 0,
         "oldest_observation": "2026-01-01T00:00:00Z",
         "latest_observation": "2026-01-01T00:00:00Z",
         "skills": [
@@ -631,6 +642,388 @@ def test_candidate_profile_is_owned_and_csrf_protected(
         app.dependency_overrides.pop(api.authenticated_write_database, None)
 
 
+class ApiFakeSearch:
+    def discover(self, query: str) -> list[SearchSource]:
+        del query
+        return [
+            SearchSource(
+                source_id="api-source-1",
+                title="Fictional API Source",
+                url="https://example.test/api-source",
+                provider="fictional",
+                snippet="A permitted fictional source.",
+            )
+        ]
+
+
+class ApiFakeRetriever:
+    def retrieve(self, source: SearchSource) -> RetrievedEvidence:
+        return RetrievedEvidence(
+            source_id=source.source_id,
+            title=source.title,
+            url=source.url,
+            provider=source.provider,
+            retrieved_at="2026-12-26",
+            excerpt="The fictional company builds reporting tools.",
+        )
+
+
+class ApiFakeGeneration:
+    def answer(
+        self,
+        question: str,
+        evidence: tuple[RetrievedEvidence, ...],
+        *,
+        cloud_approved: bool,
+        history: tuple[dict[str, str], ...] = (),
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
+    ) -> GeneratedAnswer:
+        assert cloud_approved
+        return GeneratedAnswer(
+            text=f"API-grounded: {question} ({len(evidence)} sources)",
+            provider="ollama" if provider == "ollama" else "fictional",
+            model=model if provider == "ollama" else "fixture",
+        )
+
+    def draft(
+        self,
+        job_title: str,
+        company: str,
+        evidence: tuple[RetrievedEvidence, ...],
+        profile: dict[str, object],
+        *,
+        instruction: str | None = None,
+        current_text: str | None = None,
+        provider: Literal["cloud", "ollama"] = "cloud",
+        model: str = "",
+    ) -> DraftPreview:
+        del evidence
+        del profile
+        text = f"Dear {company}, I am interested in {job_title}."
+        if instruction and current_text:
+            text = f"{current_text} Revised {instruction}."
+        return DraftPreview(
+            text=text,
+            provider="ollama" if provider == "ollama" else "fictional",
+            model=model if provider == "ollama" else "fixture",
+            source_ids=("api-source-1",),
+            profile_fields=("skills",),
+        )
+
+
+def test_company_research_api_requires_origin_csrf_and_signed_in_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Protect research state actions and keep draft consent separate."""
+    _configure_google_auth(monkeypatch)
+    monkeypatch.setenv(
+        "CAREERSIGNAL_GOOGLE_REDIRECT_URI",
+        "http://127.0.0.1:8000/api/v1/auth/google/callback",
+    )
+    monkeypatch.setenv("CAREERSIGNAL_WEB_ORIGIN", "http://127.0.0.1:5173")
+    monkeypatch.setenv("CAREERSIGNAL_SESSION_COOKIE_SECURE", "false")
+
+    userinfo: dict[str, object] = {
+        "sub": "company-research-subject",
+        "email": "candidate@example.test",
+        "email_verified": True,
+    }
+    monkeypatch.setattr(
+        api,
+        "google_oauth",
+        lambda _settings: FakeGoogleOAuth(FakeGoogleClient(userinfo)),
+    )
+    monkeypatch.setattr(
+        api,
+        "create_or_get_account",
+        lambda _database, _subject: UUID(
+            "00000000-0000-4000-8000-000000000099"
+        ),
+    )
+    job_id = UUID("00000000-0000-4000-8000-000000000098")
+    monkeypatch.setattr(
+        api,
+        "get_canonical_job",
+        lambda _database, _job_id: CanonicalJob(
+            id=job_id,
+            title="Python Engineer",
+            company="Fictional Labs",
+        ),
+    )
+    monkeypatch.setattr(
+        api,
+        "company_research_service",
+        CompanyResearchService(
+            search=ApiFakeSearch(),
+            retriever=ApiFakeRetriever(),
+            generation=ApiFakeGeneration(),
+        ),
+    )
+    app.dependency_overrides[api.read_database] = lambda: object()
+    app.dependency_overrides[api.write_database] = lambda: object()
+    app.dependency_overrides[api.authenticated_read_database] = (
+        lambda: object()
+    )
+    monkeypatch.setattr(
+        api,
+        "get_profile",
+        lambda _database, _account_id: {
+            "skills": ["Python"],
+            "experience": "Built reporting tools",
+            "experience_years": 5,
+            "seniority": "mid",
+            "domain": "Data",
+            "goals": "Build reliable products",
+            "location": "Greece",
+            "work_policy": "remote",
+            "employment_type": "full_time",
+        },
+    )
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:5173") as client:
+            signed_out = client.post(
+                "/api/v1/company-research/runs",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={"job_id": str(job_id)},
+            )
+            assert signed_out.status_code == 403
+
+            wrong_origin = client.get(
+                "/api/v1/auth/google/callback", follow_redirects=False
+            )
+            assert wrong_origin.status_code == 303
+            session = client.get("/api/v1/auth/session").json()
+            csrf_token = session["csrf_token"]
+
+            missing = client.post(
+                "/api/v1/company-research/runs",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={"job_id": str(job_id)},
+            )
+            assert missing.status_code == 403
+
+            wrong_csrf = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": "wrong",
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert wrong_csrf.status_code == 403
+
+            wrong_ui_origin = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "https://example.test",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert wrong_ui_origin.status_code == 403
+
+            created = client.post(
+                "/api/v1/company-research/runs",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={"job_id": str(job_id)},
+            )
+            assert created.status_code == 200
+            run = created.json()
+            assert run["status"] == "awaiting_search_approval"
+
+            no_csrf_search = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-search",
+                headers={"Origin": "http://127.0.0.1:5173"},
+                json={
+                    "search_hash": run["search_hash"],
+                    "search_approval_version": 1,
+                },
+            )
+            assert no_csrf_search.status_code == 403
+
+            approved_search = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-search",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "search_hash": run["search_hash"],
+                    "search_approval_version": 1,
+                },
+            )
+            assert approved_search.status_code == 200
+            source_run = approved_search.json()
+            assert source_run["status"] == "awaiting_source_approval"
+
+            approved_sources = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}"
+                "/approve-sources",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+                json={
+                    "source_ids": ["api-source-1"],
+                    "source_approval_version": source_run[
+                        "source_approval_version"
+                    ],
+                },
+            )
+            assert approved_sources.status_code == 200
+            evidence_run = approved_sources.json()
+            assert evidence_run["status"] == "ready"
+            assert evidence_run["evidence"][0]["source_id"] == "api-source-1"
+
+            chat_key = str(uuid4())
+            chat = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/chat",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": chat_key,
+                },
+                json={
+                    "question": "What does it build?",
+                    "provider_approved": True,
+                },
+            )
+            assert chat.status_code == 200
+            assert chat.json()["conversation"][0]["answer"].startswith(
+                "API-grounded:"
+            )
+            repeated = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/chat",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": chat_key,
+                },
+                json={
+                    "question": "What does it build?",
+                    "provider_approved": True,
+                },
+            )
+            assert repeated.status_code == 200
+            assert repeated.json() == chat.json()
+            headers = {
+                "Origin": "http://127.0.0.1:5173",
+                "X-CSRF-Token": csrf_token,
+                "Idempotency-Key": str(uuid4()),
+            }
+            chat_url = f"/api/v1/company-research/runs/{run['run_id']}/chat"
+            invalid = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": True,
+                    "provider": "ollama",
+                },
+            )
+            assert invalid.status_code == 422
+            denied = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": False,
+                    "provider": "ollama",
+                    "model": "fixture",
+                },
+            )
+            assert denied.status_code == 422
+            local = client.post(
+                chat_url,
+                headers=headers,
+                json={
+                    "question": "Question",
+                    "provider_approved": True,
+                    "provider": "ollama",
+                    "model": "fixture",
+                },
+            )
+            assert local.status_code == 200
+            assert local.json()["conversation"][-1]["provider"] == "ollama"
+            assert local.json()["conversation"][-1]["model"] == "fixture"
+
+            draft = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                    "Idempotency-Key": str(uuid4()),
+                },
+                json={
+                    "provider_approved": True,
+                    "source_ids": ["api-source-1"],
+                    "profile_fields": ["skills"],
+                },
+            )
+            assert draft.status_code == 200
+            assert draft.json()["draft"]["provider"] == "fictional"
+            assert draft.json()["draft"]["profile_fields"] == ["skills"]
+
+            headers["Idempotency-Key"] = str(uuid4())
+            local_draft = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                headers=headers,
+                json={
+                    "provider_approved": True,
+                    "provider": "ollama",
+                    "model": "fixture",
+                    "source_ids": ["api-source-1"],
+                    "profile_fields": ["skills"],
+                },
+            )
+            assert local_draft.status_code == 200
+            assert local_draft.json()["draft"]["provider"] == "ollama"
+            assert local_draft.json()["draft"]["model"] == "fixture"
+            current_text = local_draft.json()["draft"]["text"]
+            for instruction in ("first edit", "second edit"):
+                edit = client.post(
+                    f"/api/v1/company-research/runs/{run['run_id']}/draft",
+                    headers={
+                        "Origin": "http://127.0.0.1:5173",
+                        "X-CSRF-Token": csrf_token,
+                        "Idempotency-Key": str(uuid4()),
+                    },
+                    json={
+                        "provider_approved": True,
+                        "source_ids": ["api-source-1"],
+                        "profile_fields": ["skills"],
+                        "instruction": instruction,
+                        "current_text": current_text,
+                    },
+                )
+                assert edit.status_code == 200
+                current_text = edit.json()["draft"]["text"]
+                assert current_text.endswith(f"Revised {instruction}.")
+
+            cancelled = client.post(
+                f"/api/v1/company-research/runs/{run['run_id']}/cancel",
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "X-CSRF-Token": csrf_token,
+                },
+            )
+            assert cancelled.status_code == 200
+            assert cancelled.json()["status"] == "cancelled"
+    finally:
+        app.dependency_overrides.pop(api.read_database, None)
+        app.dependency_overrides.pop(api.write_database, None)
+        app.dependency_overrides.pop(
+            api.authenticated_read_database,
+            None,
+        )
+
+
 def test_candidate_profile_repository_roundtrip() -> None:
     """Exercise local profile SQL with the restricted PostgreSQL role."""
     url = os.getenv("CAREERSIGNAL_TEST_DATABASE_URL")
@@ -653,12 +1046,26 @@ def test_candidate_profile_repository_roundtrip() -> None:
         account_id = create_or_get_account(connection, subject)
         assert create_or_get_account(connection, subject) == account_id
         assert account_exists(connection, account_id)
+        other_id = create_or_get_account(connection, f"other-{subject}")
+        assert get_ai_preference(connection, account_id) is None
+        save_ai_preference(connection, account_id, "ollama", "fixture")
+        assert get_ai_preference(connection, account_id) == {
+            "provider": "ollama",
+            "model": "fixture",
+        }
+        assert get_ai_preference(connection, other_id) is None
+        save_ai_preference(connection, account_id, "cloud", "")
+        assert get_ai_preference(connection, account_id) == {
+            "provider": "cloud",
+            "model": "",
+        }
         assert save_profile(connection, account_id, profile) == profile
         updated = {**profile, "goals": "Explore data platforms"}
         assert save_profile(connection, account_id, updated) == updated
         assert get_profile(connection, account_id) == updated
         delete_account(connection, account_id)
         assert not account_exists(connection, account_id)
+        assert get_ai_preference(connection, account_id) is None
         connection.rollback()
 
 
@@ -710,6 +1117,30 @@ def test_candidate_profile_http_roundtrip_with_test_database(
             assert session["authenticated"] is True
             csrf_token = session["csrf_token"]
 
+            ai_url = "/api/v1/settings/ai"
+            assert client.get(ai_url).json() == {
+                "provider": "cloud",
+                "model": "",
+            }
+            preference = {"provider": "ollama", "model": "fixture"}
+            assert client.put(ai_url, json=preference).status_code == 403
+            assert (
+                client.put(
+                    ai_url,
+                    json={"provider": "ollama", "model": ""},
+                    headers={"X-CSRF-Token": csrf_token},
+                ).status_code
+                == 422
+            )
+            saved_ai = client.put(
+                ai_url,
+                json=preference,
+                headers={"X-CSRF-Token": csrf_token},
+            )
+            assert saved_ai.status_code == 200
+            assert saved_ai.headers["cache-control"] == "no-store"
+            assert client.get(ai_url).json() == preference
+
             empty_profile = client.get("/api/v1/candidate/profile")
             assert empty_profile.status_code == 200
             assert empty_profile.json() is None
@@ -751,6 +1182,7 @@ def test_candidate_career_roles_list_all_and_filter(
         "label": "Data Engineer",
         "jobs": 10,
         "covered_jobs": 8,
+        "degraded_jobs": 3,
         "oldest_observation": "2026-01-01T00:00:00Z",
         "latest_observation": "2026-12-01T00:00:00Z",
     }
@@ -1654,14 +2086,25 @@ def test_search_current_jobs() -> None:
                 assert rows[0]["display_source_url"] == (
                     "https://example.invalid/ai"
                 )
+                connection.execute(
+                    """
+                    UPDATE careersignal.provider_sync
+                    SET status = 'degraded'
+                    WHERE provider_id = 'fictional'
+                    """
+                )
                 career_roles = client.get(
                     "/api/v1/candidate/fictional/career-roles",
                     params={"q": "AI/ML"},
                 )
                 assert career_roles.status_code == 200
-                assert {role["value"] for role in career_roles.json()} == {
-                    "family:ai-ml-engineer"
-                }
+                ai_role = next(
+                    role
+                    for role in career_roles.json()
+                    if role["value"] == "family:ai-ml-engineer"
+                )
+                assert ai_role["covered_jobs"] >= 1
+                assert ai_role["degraded_jobs"] >= 1
                 all_career_roles = client.get(
                     "/api/v1/candidate/fictional/career-roles"
                 )
@@ -1687,6 +2130,7 @@ def test_search_current_jobs() -> None:
                 ai_path = guidance.json()["roles"][0]
                 assert ai_path["label"] == "AI/ML Engineer"
                 assert ai_path["jobs"] >= ai_path["covered_jobs"] == 1
+                assert ai_path["degraded_jobs"] == ai_path["jobs"]
                 fastapi = next(
                     skill
                     for skill in ai_path["skills"]
@@ -1701,6 +2145,13 @@ def test_search_current_jobs() -> None:
                 assert example["provider_id"] == "fictional"
                 assert example["attribution"] == "fictional"
                 assert example["observed_at"]
+                connection.execute(
+                    """
+                    UPDATE careersignal.provider_sync
+                    SET status = 'healthy'
+                    WHERE provider_id = 'fictional'
+                    """
+                )
                 connection.execute(
                     """
                     WITH vacancy AS (

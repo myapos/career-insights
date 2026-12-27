@@ -83,7 +83,7 @@ watch(open, (visible) => {
         <IconButton :icon="X" :label="clearLabel" hide-tooltip plain @mousedown.prevent @click="search(''); show()" />
       </div>
       <ChevronDown class="search-chevron" :size="16" aria-hidden="true" />
-      <div v-if="open" class="options-panel">
+      <div v-if="open" class="options-panel dropdown-reveal">
         <slot v-if="loading || !options.length" name="status" />
         <ul v-else :id="listId" class="options" role="listbox" :aria-label="title" aria-multiselectable="true">
           <li

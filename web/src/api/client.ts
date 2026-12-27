@@ -8,10 +8,10 @@ export function get<T>(path: string): Promise<T> {
   return request<T>(path)
 }
 
-export function postJson<T>(path: string, data: unknown): Promise<T> {
+export function postJson<T>(path: string, data: unknown, headers: Record<string, string> = {}): Promise<T> {
   return request<T>(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
   })
 }
@@ -38,6 +38,23 @@ export function putJsonWithCsrf<T>(
   })
 }
 
+export function postJsonWithCsrf<T>(
+  path: string,
+  data: unknown,
+  csrfToken: string,
+  headers: Record<string, string> = {},
+): Promise<T> {
+  return request<T>(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+      ...headers,
+    },
+    body: JSON.stringify(data),
+  })
+}
+
 export function deleteWithCsrf(path: string, csrfToken: string): Promise<void> {
   return request<void>(path, {
     method: 'DELETE',
@@ -55,7 +72,7 @@ export function startRefresh<T>(key: string, firstRun = false): Promise<T> {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/v1' + path, init)
   if (!response.ok) {
-    if ([409, 422, 503].includes(response.status)) {
+    if ([404, 409, 422, 503].includes(response.status)) {
       const body = await response.json().catch(() => undefined)
       if (typeof body?.detail === 'string') throw new ApiError(response.status, body.detail)
     }
