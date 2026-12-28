@@ -42,5 +42,11 @@ module = ["authlib.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "scripts/evaluation"]
+markers = [
+    "live_model_evaluation: explicitly approved live synthetic model checks",
+    "live_provider_benchmark: interactive live company provider benchmark",
+    "provider_benchmark_preview: offline company benchmark preview",
+    "skill_dataset_evaluation: local labeled skill dataset report",
+]
 pythonpath = [".", "src"]

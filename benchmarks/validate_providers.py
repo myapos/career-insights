@@ -1,6 +1,5 @@
-"""Approval-gated company research benchmark; dry-run unless --live is set."""
+"""Approval-gated company research benchmark helpers for pytest."""
 
-import argparse
 import json
 import os
 import tempfile
@@ -552,48 +551,26 @@ def run_benchmark(
         save(state)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--live",
-        action="store_true",
-        help="enable individually approved calls",
-    )
-    args = parser.parse_args()
+def run_live_benchmark() -> None:
+    """Run the benchmark with separate interactive search and URL approvals."""
+    companies = load_companies()
+    keys = load_keys()
+    lock_path = ROOT / ".validate-providers.lock"
     try:
-        companies = load_companies()
-        if not args.live:
-            print("Dry run: no credentials loaded, network calls, or reports.")
-            for company in companies:
-                print(f"{company['name']} ({company['domain']}):")
-                for template in TEMPLATES:
-                    print(f"  {template.format(company=company['name'])}")
-            return 0
-        keys = load_keys()
-        lock_path = ROOT / ".validate-providers.lock"
-        try:
-            lock_fd = os.open(
-                lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
-            )
-        except OSError as exc:
-            raise BenchmarkError("Another run or stale lock exists.") from exc
-        try:
-            os.close(lock_fd)
-            state = load_state()
-            with httpx.Client(
-                timeout=30.0, follow_redirects=False, trust_env=False
-            ) as client:
-                try:
-                    run_benchmark(client, state, companies, keys)
-                finally:
-                    write_report(state)
-        finally:
-            lock_path.unlink()
-    except (BenchmarkError, OSError) as exc:
-        print(f"Benchmark stopped: {exc}")
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+        lock_fd = os.open(
+            lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
+    except OSError as exc:
+        raise BenchmarkError("Another run or stale lock exists.") from exc
+    try:
+        os.close(lock_fd)
+        state = load_state()
+        with httpx.Client(
+            timeout=30.0, follow_redirects=False, trust_env=False
+        ) as client:
+            try:
+                run_benchmark(client, state, companies, keys)
+            finally:
+                write_report(state)
+    finally:
+        lock_path.unlink()

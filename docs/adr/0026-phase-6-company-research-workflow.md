@@ -30,7 +30,9 @@ Checkpoints are process-local and held by an isolated `MemorySaver`. State is
 bounded and expires with the active session. Browser reload, server restart,
 sign-out, cancellation, clearing, or expiry may discard it. The implementation
 does not promise durable or cross-device recovery and introduces no database
-checkpoint table.
+checkpoint table. On 2026-12-28 the project owner confirmed that this is
+the Phase 6 decision and durable restart recovery is not a phase exit blocker.
+It may be revisited as a [post–Phase 7 wish-list item](../ROADMAP.md#postphase-7-wish-list).
 
 External discovery and retrieval use typed provider ports. On 2026-12-26 the
 project owner recorded **Provider & Source-Rights Exit Gate: VERIFIED (Local
@@ -95,9 +97,10 @@ characters in the prompt. Conversation is limited to 20 turns and generated
 answers to 8,000 characters; a run accepts at most 40 workflow operations to
 bound checkpoint growth. Starting another run requires fresh approvals.
 
-Vector storage, embeddings, SSE progress, persistent checkpoints, Langfuse,
-execution debugging, recurring monitoring, saved drafts, and application
-automation remain separate Phase 6 or Phase 7 decisions.
+Vector storage, embeddings, SSE progress, Langfuse, execution debugging,
+recurring monitoring, saved drafts, and application automation remain separate
+Phase 6 or Phase 7 decisions. Persistent checkpoints are a post–Phase 7
+possibility rather than a commitment.
 
 ## Alternatives considered
 

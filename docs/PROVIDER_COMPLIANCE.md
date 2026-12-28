@@ -151,11 +151,12 @@ subject to these per-operation approvals.
   session data, purged with the in-memory run and never written to a database
   or file by this workflow.
 
-The separate [benchmark](../benchmarks/validate_providers.py) defaults to a
-dry run; its `--live` mode requires both keys in the local `.env`. It presents all
-remaining exact queries grouped by company and provider for one interactive
-approval. After searching, it presents all proposed official-domain URLs,
-titles, and available snippets for a separate extraction approval.
+The separate [pytest benchmark](../tests/test_company_provider_benchmark.py)
+is skipped unless explicitly enabled. It requires both keys in the local `.env`.
+It presents all remaining exact queries grouped by company and provider for
+one interactive approval. After searching, it presents all proposed
+official-domain URLs, titles, and available snippets for a separate extraction
+approval.
 It saves metadata, lengths, and estimates only in ignored `benchmarks/`
 outputs, never page text or snippets. The two providers run as independent
 sessions, each limited to four searches and three extracted URLs per company.
@@ -171,11 +172,14 @@ repeated. The
 [fixture](../benchmarks/companies.json) contains the project owner's proposed
 companies; size classifications are not independently verified.
 
-To use the new batch flow while an older run is waiting for input, stop it
-with Ctrl+C and restart from the repository root:
+To preview the proposed searches without loading credentials or contacting
+providers, run `uv run --no-sync pytest -q -s tests/test_company_provider_benchmark.py --provider-benchmark-preview`.
+
+To run the interactive benchmark from the repository root:
 
 ```sh
-uv run --no-sync python benchmarks/validate_providers.py --live
+uv run --no-sync pytest -q -s tests/test_company_provider_benchmark.py \
+  --live-provider-benchmark
 ```
 
 Completed requests are retained. If a request was interrupted while in

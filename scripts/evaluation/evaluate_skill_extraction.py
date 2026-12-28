@@ -1,10 +1,8 @@
 """Evaluate description skill extraction against locally labeled JSONL."""
 
-import argparse
 import json
 from collections import defaultdict
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TextIO
 
 from careersignal.skill_evidence import (
@@ -212,30 +210,3 @@ def evaluate_examples(examples: list[LabeledExample]) -> dict[str, object]:
         "per_skill": skill_reports,
         "mismatches": mismatches,
     }
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Score local skill extraction against human-labeled JSONL. "
-            "Descriptions and labels are never sent to a provider."
-        )
-    )
-    parser.add_argument(
-        "dataset",
-        type=Path,
-        help="path to a locally stored, rights-cleared JSONL dataset",
-    )
-    args = parser.parse_args()
-    try:
-        with args.dataset.open(encoding="utf-8") as stream:
-            examples = load_examples(stream)
-        report = evaluate_examples(examples)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
-    print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -284,14 +284,36 @@ up to ten jobs, provider attribution, and original links. This does not refresh
 job providers. Listings may be stale or incomplete. The assistant does not yet
 answer general market questions or search the web.
 
-The opt-in interpretation evaluation compares the configured model with
-synthetic natural-language cases, including alternative titles, role families, separate listing
-and applicant countries, follow-ups, work policy, and unsupported criteria.
-With provider credentials configured, run
-`uv run --no-sync python scripts/evaluation/evaluate_assistant_interpretation.py --live`.
-The `--live` flag explicitly approves sending only those synthetic cases to the
-configured cloud provider. The report compares each supported filter field
-exactly; free-model results can vary between runs.
+The interpretation and title-selection evaluations use pytest to compare a
+configured cloud model with synthetic questions and fictional job titles. They
+cover role families, locations, follow-ups, unsupported criteria, title variants,
+and cases with no relevant titles. Normal `pytest` runs collect
+but skip these cases. To run all backend tests including live model evaluation,
+configure provider credentials in `.env` and run:
+
+```sh
+uv run --env-file .env --no-sync pytest --live-model-evaluation
+```
+
+The flag explicitly approves sending the synthetic cases to the configured
+cloud provider. To run only the evaluation and save a JUnit report:
+
+```sh
+mkdir -p evaluation-reports
+uv run --env-file .env --no-sync pytest tests/test_assistant_interpretation_evaluation.py \
+  tests/test_assistant_title_evaluation.py --live-model-evaluation \
+  --junitxml=evaluation-reports/assistant.xml -o junit_family=legacy
+```
+
+The report includes each case's result, actual provider and model, elapsed
+request time, and dataset fingerprint. Title cases also report precision and
+recall and require an exact set match. To compare providers or models, configure
+one at a time and save a separate report for each run; Cloudflare is preferred
+when both providers are enabled, and fallbacks are attributed in the title report.
+Compare identical cases and dataset fingerprints, and repeat runs; results can
+vary. Latency includes network and gateway time and is not a
+controlled benchmark. JUnit reports may include test failure details; keep them
+local if they contain information you do not want to share.
 The project owner also confirmed manually testing the Job assistant on
 2026-12-26; no repeatable test protocol or outcome report was recorded. See the
 [evaluation notes](docs/EVALUATION.md#phase-6-job-assistant-manual-check).
