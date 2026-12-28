@@ -1,11 +1,14 @@
 """HTTP handlers for bounded company research runs."""
 
+import asyncio
+import json
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -20,7 +23,11 @@ from careersignal.company_research import (
     CompanyResearchService,
     RunNotFound,
 )
-from careersignal.llm_gateway import CLOUDFLARE_MODEL, CloudflareSettings
+from careersignal.llm_gateway import (
+    CLOUDFLARE_MODEL,
+    CloudflareSettings,
+    research_response_stream,
+)
 
 Database = Connection[tuple[object, ...]]
 
@@ -296,6 +303,92 @@ def create_company_research_router(
         except CompanyResearchError as error:
             raise HTTPException(503, str(error)) from None
 
+    @router.post("/runs/{run_id}/chat/stream")
+    async def stream_chat(
+        run_id: UUID,
+        payload: CompanyResearchChatRequest,
+        request: Request,
+        idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+        x_csrf_token: Annotated[
+            str | None, Header(alias="X-CSRF-Token")
+        ] = None,
+    ) -> StreamingResponse:
+        require_company_research_origin(request)
+        require_csrf(request, x_csrf_token)
+        service = service_getter()
+        scope = company_research_scope(request)
+        try:
+            service.observation_snapshot(scope=scope, run_id=run_id)
+        except RunNotFound as error:
+            raise HTTPException(404, str(error)) from None
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+        active = True
+
+        def publish(kind: str, data: object) -> None:
+            if active:
+                loop.call_soon_threadsafe(queue.put_nowait, (kind, data))
+
+        def perform() -> None:
+            try:
+                with research_response_stream(
+                    lambda text: publish("delta", text)
+                ):
+                    result = service.generate_once(
+                        scope=scope,
+                        run_id=run_id,
+                        key=idempotency_key,
+                        payload={"action": "chat", **payload.model_dump()},
+                        operation=lambda: service.chat(
+                            scope=scope,
+                            run_id=run_id,
+                            question=payload.question,
+                            provider_approved=payload.provider_approved,
+                            provider=payload.provider,
+                            model=payload.model,
+                        ),
+                    )
+                publish("complete", result)
+            except (RunNotFound, ApprovalRejected, CompanyResearchError):
+                publish(
+                    "error",
+                    "The answer could not be completed. "
+                    "Start a new run if the outcome is uncertain.",
+                )
+            except Exception:
+                publish(
+                    "error",
+                    "The answer could not be completed. "
+                    "Start a new run if the outcome is uncertain.",
+                )
+
+        async def frames() -> AsyncIterator[str]:
+            nonlocal active
+            task = asyncio.create_task(asyncio.to_thread(perform))
+
+            def worker_done(completed: asyncio.Task[None]) -> None:
+                if not completed.cancelled() and completed.exception():
+                    queue.put_nowait(("error", "The answer stream failed."))
+
+            task.add_done_callback(worker_done)
+            try:
+                while True:
+                    kind, data = await queue.get()
+                    encoded = json.dumps(data, ensure_ascii=True)
+                    yield f"event: {kind}\ndata: {encoded}\n\n"
+                    if kind in ("complete", "error"):
+                        break
+            finally:
+                active = False
+                # Preserve idempotency after disconnect.
+                # Worker completion is observed by the callback above.
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
     @router.post("/runs/{run_id}/draft")
     def draft(
         run_id: UUID,
@@ -400,5 +493,46 @@ def create_company_research_router(
             }
         except RunNotFound as error:
             raise HTTPException(404, str(error)) from None
+
+    @router.post("/runs/{run_id}/observations/stream")
+    async def stream_observations(
+        run_id: UUID,
+        request: Request,
+        x_csrf_token: Annotated[
+            str | None, Header(alias="X-CSRF-Token")
+        ] = None,
+    ) -> StreamingResponse:
+        require_company_research_origin(request)
+        require_csrf(request, x_csrf_token)
+        scope = company_research_scope(request)
+        service = service_getter()
+        try:
+            service.observation_snapshot(scope=scope, run_id=run_id)
+        except RunNotFound as error:
+            raise HTTPException(404, str(error)) from None
+
+        async def events() -> AsyncIterator[str]:
+            previous = ""
+            while not await request.is_disconnected():
+                try:
+                    snapshot = service.observation_snapshot(
+                        scope=scope, run_id=run_id
+                    )
+                except RunNotFound:
+                    yield "event: closed\ndata: {}\n\n"
+                    return
+                payload = json.dumps(snapshot, separators=(",", ":"))
+                if payload != previous:
+                    yield f"event: observations\ndata: {payload}\n\n"
+                    previous = payload
+                else:
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(1)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     return router

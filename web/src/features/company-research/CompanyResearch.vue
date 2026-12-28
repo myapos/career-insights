@@ -5,11 +5,12 @@ import IconButton from '@/shared/IconButton.vue'
 import AssistantInput from '@/shared/AssistantInput.vue'
 import ResearchText from '@/features/company-research/ResearchText.vue'
 import { useCompanyResearch } from '@/features/company-research/utils/useCompanyResearch'
+import { useExecutionStream } from '@/features/company-research/utils/useExecutionStream'
 import { listingText, safeLink } from '@/shared/utils/display'
 
 const props = defineProps<{ jobId: string }>()
 const {
-  run, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
+  run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
   selectedSourceIds, allSourcesSelected, someSourcesSelected,
   profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
   cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
@@ -19,6 +20,10 @@ const {
 const { provider: answerProvider, model: answerModel, ready: aiReady, modelsLoading: answerModelsLoading,
   settingsError, loadSettings } = answerInference
 const { provider: draftProvider } = draftInference
+
+const { events: executionEvents, connection: executionConnection, retry: retryExecution } = useExecutionStream(
+  computed(() => run.value?.run_id), csrfToken,
+)
 
 const copyText = computed(() => draftText.value)
 const questionHistory = computed(() => run.value?.conversation.map((turn) => turn.question) ?? [])
@@ -51,6 +56,20 @@ async function copyQuestion(question: string) {
       Research and drafts are temporary. Reloading, restarting, signing out,
       or leaving this page can discard them.
     </p>
+
+    <details v-if="run" class="panel execution-view">
+      <summary>Research execution</summary>
+      <p v-if="executionConnection === 'connecting'" role="status">Connecting to progress…</p>
+      <p v-else-if="executionConnection === 'unavailable'" role="status">
+        Progress is unavailable. <IconButton :icon="RotateCw" label="Retry progress" plain @click="retryExecution" />
+      </p>
+      <p v-else-if="!executionEvents.length">No execution events yet.</p>
+      <ol v-if="executionEvents.length">
+        <li v-for="(event, index) in executionEvents" :key="index">
+          {{ event.stage }}: {{ event.outcome }} · {{ event.provider }} · {{ event.timestamp }}
+        </li>
+      </ol>
+    </details>
 
     <p v-if="loading && !generatingDraft" role="status">Working…</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -125,6 +144,10 @@ async function copyQuestion(question: string) {
       <div class="workspace-assistance">
         <section class="panel" aria-labelledby="conversation-heading">
           <h2 id="conversation-heading">Conversation</h2>
+          <div v-if="provisionalAnswer" class="turn" role="status">
+            <strong>Assistant (generating; citations not yet validated):</strong>
+            <p>{{ provisionalAnswer }}</p>
+          </div>
           <div v-for="turn in run.conversation" :key="turn.question" class="turn">
             <p><strong>You:</strong> {{ turn.question }}</p>
             <strong>Assistant:</strong>

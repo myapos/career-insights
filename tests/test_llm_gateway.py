@@ -1696,3 +1696,180 @@ def test_model_refusals_and_multiple_calls_do_not_trigger_fallback(
                 client=client,
             )
     assert attempts == ["openrouter/free"]
+
+
+def test_cloudflare_stream_validates_completion() -> None:
+    from careersignal.llm_gateway import research_response_stream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["stream"] is True
+        chunks = [
+            {
+                "model": CLOUDFLARE_MODEL,
+                "choices": [
+                    {"delta": {"content": "Hello"}, "finish_reason": None}
+                ],
+            },
+            {
+                "model": CLOUDFLARE_MODEL,
+                "choices": [
+                    {"delta": {"content": " world"}, "finish_reason": None}
+                ],
+            },
+            {
+                "model": CLOUDFLARE_MODEL,
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+            },
+        ]
+        raw = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+        return httpx.Response(200, text=raw + "data: [DONE]\n\n")
+
+    parts: list[str] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with research_response_stream(parts.append):
+            result = generate(
+                OpenRouterSettings("", ""),
+                [{"role": "user", "content": "fictional"}],
+                data_class="company_research",
+                client=client,
+                cloudflare_settings=CloudflareSettings("test", "token", True),
+                cloud_approved=True,
+            )
+    assert parts == ["Hello", " world"]
+    assert result.content == "Hello world"
+
+
+@pytest.mark.parametrize("problem", ["model", "truncated"])
+def test_cloudflare_stream_rejects_invalid_or_truncated_response(
+    problem: str,
+) -> None:
+    from careersignal.llm_gateway import research_response_stream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = "unexpected-model" if problem == "model" else CLOUDFLARE_MODEL
+        reason = "length" if problem == "truncated" else "stop"
+        chunks = [
+            {
+                "model": model,
+                "choices": [
+                    {"delta": {"content": "partial"}, "finish_reason": None}
+                ],
+            },
+            {
+                "model": model,
+                "choices": [{"delta": {}, "finish_reason": reason}],
+            },
+        ]
+        return httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(item)}\n\n" for item in chunks),
+        )
+
+    parts: list[str] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with (
+            research_response_stream(parts.append),
+            pytest.raises(GenerationUnavailable),
+        ):
+            generate(
+                OpenRouterSettings("", ""),
+                [{"role": "user", "content": "fictional"}],
+                data_class="company_research",
+                client=client,
+                cloudflare_settings=CloudflareSettings("test", "token", True),
+                cloud_approved=True,
+            )
+    assert parts == ([] if problem == "model" else ["partial"])
+
+
+def test_openrouter_stream_requires_verified_free_model() -> None:
+    from careersignal.llm_gateway import research_response_stream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "test/a:free",
+                            "pricing": {"prompt": "0", "completion": "0"},
+                        }
+                    ]
+                },
+            )
+        body = json.loads(request.content)
+        assert body["stream"] is True
+        chunks = [
+            {
+                "model": "test/a:free",
+                "choices": [
+                    {"delta": {"content": "answer"}, "finish_reason": None}
+                ],
+            },
+            {
+                "model": "test/a:free",
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+            },
+        ]
+        return httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(item)}\n\n" for item in chunks),
+        )
+
+    parts: list[str] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with research_response_stream(parts.append):
+            result = generate(
+                OpenRouterSettings("key", "", cloud_enabled=True),
+                [{"role": "user", "content": "fictional"}],
+                data_class="company_research",
+                client=client,
+                cloud_approved=True,
+            )
+    assert parts == ["answer"]
+    assert result.model == "test/a:free"
+
+
+def test_ollama_stream_uses_selected_installed_model() -> None:
+    from careersignal.llm_gateway import research_response_stream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": "fictional"}]}
+            )
+        assert json.loads(request.content)["stream"] is True
+        parts = [
+            {
+                "model": "fictional",
+                "message": {"content": "hello"},
+                "done": False,
+            },
+            {
+                "model": "fictional",
+                "message": {"content": ""},
+                "done": True,
+                "done_reason": "stop",
+            },
+        ]
+        return httpx.Response(
+            200, text="".join(json.dumps(item) + "\n" for item in parts)
+        )
+
+    output: list[str] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with research_response_stream(output.append):
+            result = generate(
+                OpenRouterSettings("", ""),
+                [{"role": "user", "content": "fictional"}],
+                data_class="company_research",
+                client=client,
+                ollama_settings=OllamaSettings(
+                    "http://localhost:11434", "fictional"
+                ),
+                local_approved=True,
+            )
+    assert output == ["hello"]
+    assert result.model == "fictional"

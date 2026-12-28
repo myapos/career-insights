@@ -6,8 +6,10 @@ import json
 import logging
 import math
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -15,6 +17,22 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+
+_stream_callback: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "research_stream_callback", default=None
+)
+
+
+@contextmanager
+def research_response_stream(
+    callback: Callable[[str], None],
+) -> Iterator[None]:
+    """Publish provisional answer text for this generation operation only."""
+    token = _stream_callback.set(callback)
+    try:
+        yield
+    finally:
+        _stream_callback.reset(token)
 
 
 class GenerationUnavailable(Exception):
@@ -982,6 +1000,21 @@ def _generate_ollama(
         raise GenerationUnavailable(
             "Select an installed Ollama model", provider="ollama"
         )
+    if _stream_callback.get() is not None:
+        return _stream_generation(
+            client=client,
+            url=f"{settings.base_url}/api/chat",
+            headers={},
+            body={
+                "model": settings.model,
+                "messages": messages,
+                "stream": True,
+                "options": {"num_predict": 800},
+            },
+            provider="ollama",
+            allowed_models={settings.model},
+            timeout=settings.timeout,
+        )
     try:
         response = client.post(
             f"{settings.base_url}/api/chat",
@@ -1051,6 +1084,30 @@ def _generate_openrouter(
             raise GenerationUnavailable(
                 "Configured model is not verified free"
             )
+        if _stream_callback.get() is not None:
+            return _stream_generation(
+                client=client,
+                url="https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {settings.api_key}"},
+                body={
+                    "model": requested_model,
+                    "messages": messages,
+                    "max_tokens": 800,
+                    "stream": True,
+                    "provider": {
+                        "max_price": {
+                            "prompt": 0,
+                            "completion": 0,
+                            "request": 0,
+                        }
+                    },
+                },
+                provider="openrouter",
+                allowed_models=eligible_models
+                if automatic
+                else {requested_model},
+                timeout=30,
+            )
         response = client.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {settings.api_key}"},
@@ -1113,6 +1170,22 @@ def _generate_cloudflare(
         "https://api.cloudflare.com/client/v4/accounts/"
         f"{settings.account_id}/ai/v1/chat/completions"
     )
+    if _stream_callback.get() is not None:
+        return _stream_generation(
+            client=client,
+            url=url,
+            headers={"Authorization": f"Bearer {settings.api_token}"},
+            body={
+                "model": CLOUDFLARE_MODEL,
+                "messages": messages,
+                "max_tokens": 800,
+                "stream": True,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+            provider="cloudflare_workers_ai",
+            allowed_models={CLOUDFLARE_MODEL},
+            timeout=30,
+        )
     try:
         response = client.post(
             url,
@@ -1190,4 +1263,103 @@ def _generate_cloudflare(
         raise GenerationUnavailable(
             "Cloudflare Workers AI returned an invalid response",
             provider="cloudflare_workers_ai",
+        ) from error
+
+
+def _stream_generation(
+    *,
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, object],
+    provider: str,
+    allowed_models: set[str],
+    timeout: float,
+) -> GenerationResult:
+    """Stream provisional text while enforcing provider and model bounds."""
+    callback = _stream_callback.get()
+    if callback is None:
+        raise GenerationUnavailable("Streaming was not requested")
+    content = ""
+    model = ""
+    complete = False
+    try:
+        with client.stream(
+            "POST", url, headers=headers, json=body, timeout=timeout
+        ) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if not line or line.startswith(":"):
+                    continue
+                if provider != "ollama":
+                    if not line.startswith("data:"):
+                        continue
+                    line = line[5:].strip()
+                    if line == "[DONE]":
+                        break
+                payload: Any = json.loads(line)
+                if not isinstance(payload, dict) or payload.get("error"):
+                    raise ValueError("Invalid stream event")
+                raw_model = payload.get("model")
+                if raw_model is not None:
+                    if (
+                        not isinstance(raw_model, str)
+                        or raw_model not in allowed_models
+                    ):
+                        raise ValueError("Unexpected model")
+                    if model and model != raw_model:
+                        raise ValueError("Model changed during generation")
+                    model = raw_model
+                already_complete = complete
+                if provider == "ollama":
+                    message = payload.get("message", {})
+                    part = (
+                        message.get("content", "")
+                        if isinstance(message, dict)
+                        else None
+                    )
+                    if payload.get("done") is True:
+                        if payload.get("done_reason") == "length":
+                            raise ValueError("Truncated response")
+                        complete = True
+                else:
+                    choices = payload.get("choices", [])
+                    if not isinstance(choices, list):
+                        raise ValueError("Invalid choices")
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, dict):
+                        raise ValueError("Invalid choice")
+                    delta = choice.get("delta", {})
+                    if not isinstance(delta, dict) or delta.get("refusal"):
+                        raise ValueError("Refused response")
+                    part = delta.get("content", "")
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        if reason != "stop":
+                            raise ValueError("Incomplete response")
+                        complete = True
+                if part is None:
+                    part = ""
+                if not isinstance(part, str):
+                    raise ValueError("Invalid streamed text")
+                if part:
+                    if already_complete:
+                        raise ValueError("Text after stream completion")
+                    if not model or len(content) + len(part) > 8000:
+                        raise ValueError("Unattributed or oversized response")
+                    content += part
+                    callback(part)
+        if not complete or not content.strip() or not model:
+            raise ValueError("Incomplete response")
+        return GenerationResult(content, provider, model, {})
+    except httpx.HTTPStatusError as error:
+        reason = "rate_limit" if error.response.status_code == 429 else None
+        raise GenerationUnavailable(
+            "Model provider is unavailable", provider=provider, reason=reason
+        ) from error
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        raise GenerationUnavailable(
+            "Model returned an invalid or incomplete stream", provider=provider
         ) from error
