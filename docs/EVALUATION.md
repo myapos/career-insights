@@ -1,5 +1,22 @@
 # Deduplication baseline
 
+## Phase 6 repeatable offline verification — 2026-12-28
+
+Run `scripts/verification/phase6-offline.sh` from the repository root. It
+runs existing synthetic backend and frontend tests for assistant routing,
+research approvals, failure handling, idempotency, privacy, and AI settings.
+The command makes no live provider calls. On 2026-12-28 it passed 173 backend
+tests, with one PostgreSQL-dependent test and ten live evaluation cases skipped,
+and 46 frontend tests. The full frontend suite separately passed 201 tests.
+
+This selection does not run the FastAPI integration suite, exercise live
+providers, verify factual entailment, or prove that every non-AI feature works
+without a model. A full backend run in the current execution environment stalled
+at the first FastAPI TestClient test; its outcome was not established. The
+operator's manual workflow testing is useful qualitative evidence but has no
+recorded scenarios or provider details. Live tests require separate explicit
+approval for each external operation and synthetic inputs.
+
 ## Phase 6 local BYOK provider gate — 2026-12-26
 
 **Provider & Source-Rights Exit Gate: VERIFIED (Local BYOK Mode)** by
@@ -54,14 +71,51 @@ verify actual provider behavior, establish source rights, or measure grounding.
 
 ## Phase 6 assistant interpretation evaluation
 
-The opt-in live assistant interpretation evaluation uses only synthetic cases;
-see the invocation and scope in the [README](../README.md#job-search-assistant).
+The [pytest interpretation cases](../tests/test_assistant_interpretation_evaluation.py)
+use only synthetic questions and are skipped unless the operator supplies
+`--live-model-evaluation`. See the invocation and optional JUnit report in the
+[README](../README.md#job-search-assistant).
 On 2026-12-25, Cloudflare Workers AI model
 `@cf/google/gemma-4-26b-a4b-it` initially scored 5/10 exact cases (50%) and
 81/90 exact fields (90%). After refining role, eligibility, and unsupported
 criteria guidance and making the employer-country fixture explicit, a rerun
 scored 10/10 exact cases and 90/90 exact fields. The 10/10 result is a single
 live run, not a reproducible provider guarantee; model results can vary.
+
+## Phase 6 title-selection evaluation
+
+The [pytest title cases](../tests/test_assistant_title_evaluation.py) use
+[fictional labeled titles](../scripts/evaluation/assistant_title_cases.json).
+They require `--live-model-evaluation`, the same explicit opt-in as the
+interpretation cases. Each case checks the exact set of selected IDs and records
+precision, recall, actual provider/model, fallback, dataset SHA-256, and request
+latency in an optional JUnit report. Empty predictions have precision 1; empty
+expected sets have recall 1. Invalid or repeated IDs fail the case.
+
+Use the [README command](../README.md#job-search-assistant) for both evaluations.
+For provider/model comparisons, run each configuration separately, preserve its
+JUnit report, and compare the same case IDs and dataset fingerprints. Include
+failed cases and actual fallback attribution when interpreting quality. Per-case
+latency includes network and gateway overhead; repeated runs and representative
+workloads are needed before drawing latency conclusions. These five small,
+synthetic cases are a regression sample, not representative accuracy evidence.
+A subsequent owner-run live evaluation is documented below; no new model comparison has been run.
+
+### Owner-run live evaluation — 2026-12-28
+
+The owner ran both pytest evaluations with Cloudflare Workers AI model
+`@cf/google/gemma-4-26b-a4b-it`. All 10 interpretation cases and all five
+title-selection cases matched their expected results; eight offline checks also
+passed. The local JUnit report records dataset SHA-256 values
+`cb73e109774260a7791ef7f2d84108bec4a2300b337a833ce0f472656a13c353`
+(interpretation) and
+`4c1839461df8cd85fce00aae9eff60b1a2f55428081c0de132d2f20b20c18ccd`
+(title selection). Recorded request latencies ranged from 1.111 to 2.131 seconds
+for interpretation and 0.496 to 0.901 seconds for title selection. These are
+single-run, synthetic-case measurements including network and gateway overhead,
+not representative latency or reliability estimates. No second provider or
+model was compared. The owner-provided terminal output and the synthetic
+[JUnit report](../report.xml) are the evidence for this run.
 
 ## Phase 6 Job assistant manual check
 
@@ -163,9 +217,15 @@ This is supplementary Phase 5 evidence, not an exit-gate requirement. The
 approved synthetic ranking and quality evaluation passed on 2026-12-24; no
 additional sampling is required to keep Phase 5 complete.
 
-Use
-`uv run --no-sync python scripts/evaluation/evaluate_skill_extraction.py /path/to/labels.jsonl`
-to compare the local extractor against a manually labeled JSONL dataset. Each
+Use `uv run --no-sync pytest -q -s tests/test_evaluate_skill_extraction.py --skill-evaluation-dataset=/path/to/labels.jsonl`
+to compare the local extractor against a manually labeled JSONL dataset.
+The optional test is skipped unless a dataset path is supplied; it reports
+metrics without applying a quality threshold. A passing test means the dataset
+was processed successfully, not that extraction quality met a target. Add
+`--junitxml=evaluation-reports/skills.xml -o junit_family=legacy` to save
+the report as a test property; first create the ignored `evaluation-reports`
+directory with `mkdir -p evaluation-reports`. Reports contain dataset IDs and source labels and should be treated
+as potentially sensitive. Each
 line must contain an opaque `id`, a `description`, and `expected_skills` using
 canonical labels from the skill vocabulary. An optional `source` field groups
 metrics by provider or dataset cohort. The report includes overall and
@@ -249,7 +309,7 @@ The two runs below record the original baseline and the expanded fixture.
 
 ### Phase 5 fictional PostgreSQL evaluation — 2026-12-24
 
-The repeatable [evaluation fixture](../scripts/evaluation/test_phase5_quality.py)
+The repeatable [pytest evaluation fixture](../scripts/evaluation/test_phase5_quality.py), collected in normal pytest runs,
 ran the production matching and career-guidance read models against an empty,
 migrated PostgreSQL 17 database. It defines 48 fictional listings across four
 role groups, a listing without skill evidence, and 10 fictional profiles. Skill,

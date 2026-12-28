@@ -627,3 +627,39 @@ def test_extract_response_rejects_unapproved_urls() -> None:
         benchmark.extraction_lengths(
             "tavily", body, ["https://stripe.com/approved"]
         )
+
+
+@pytest.mark.live_provider_benchmark
+def test_live_company_provider_benchmark() -> None:
+    """Search and retrieval still need separate interactive approvals."""
+    benchmark.run_live_benchmark()
+
+
+@pytest.mark.provider_benchmark_preview
+def test_preview_company_provider_benchmark() -> None:
+    """List proposed searches without credentials or network calls."""
+    for company in benchmark.load_companies():
+        print(f"{company['name']} ({company['domain']}):")
+        for template in benchmark.TEMPLATES:
+            print(f"  {template.format(company=company['name'])}")
+
+
+def test_live_entry_cleans_lock_and_reports_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state: dict[str, Any] = {"sessions": {}}
+    reports: list[dict[str, Any]] = []
+    monkeypatch.setattr(benchmark, "ROOT", tmp_path)
+    monkeypatch.setattr(benchmark, "load_companies", lambda: [])
+    monkeypatch.setattr(benchmark, "load_keys", lambda: {})
+    monkeypatch.setattr(benchmark, "load_state", lambda: state)
+    monkeypatch.setattr(benchmark, "write_report", reports.append)
+
+    def fail(*args: object) -> None:
+        raise benchmark.BenchmarkError("synthetic failure")
+
+    monkeypatch.setattr(benchmark, "run_benchmark", fail)
+    with pytest.raises(benchmark.BenchmarkError, match="synthetic failure"):
+        benchmark.run_live_benchmark()
+    assert reports == [state]
+    assert not (tmp_path / ".validate-providers.lock").exists()

@@ -1,21 +1,18 @@
+import io
 import json
-import subprocess
-import sys
 from pathlib import Path
+from typing import Callable, cast
 
-SCRIPT = (
-    Path(__file__).resolve().parents[1]
-    / "scripts"
-    / "evaluation"
-    / "evaluate_skill_extraction.py"
+import pytest
+
+from scripts.evaluation.evaluate_skill_extraction import (
+    evaluate_examples,
+    load_examples,
 )
 
 
-def test_evaluation_reports_skill_scores_without_description_text(
-    tmp_path: Path,
-) -> None:
-    dataset = tmp_path / "labels.jsonl"
-    dataset.write_text(
+def test_evaluation_reports_skill_scores_without_description_text() -> None:
+    dataset = io.StringIO(
         '{"id":"job-001","source":"fixture-a",'
         '"description":"<p>Python and SQL</p>",'
         '"expected_skills":["Python"]}\n'
@@ -24,17 +21,9 @@ def test_evaluation_reports_skill_scores_without_description_text(
         '"expected_skills":[]}\n'
         '{"id":"job-003","source":"fixture-b",'
         '"description":"<p>React.js</p>",'
-        '"expected_skills":["React"]}\n',
-        encoding="utf-8",
+        '"expected_skills":["React"]}\n'
     )
-
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), str(dataset)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    report = json.loads(result.stdout)
+    report = evaluate_examples(load_examples(dataset))
 
     assert report["overall"] == {
         "examples": 3,
@@ -68,7 +57,8 @@ def test_evaluation_reports_skill_scores_without_description_text(
             "f1": 0.0,
         },
     }
-    assert report["by_source"]["fixture-a"]["examples"] == 2
+    by_source = cast(dict[str, dict[str, object]], report["by_source"])
+    assert by_source["fixture-a"]["examples"] == 2
     assert report["mismatches"] == [
         {
             "id": "job-001",
@@ -77,24 +67,28 @@ def test_evaluation_reports_skill_scores_without_description_text(
             "unexpected": ["SQL"],
         }
     ]
-    assert "Python and SQL" not in result.stdout
+    assert "Python and SQL" not in json.dumps(report)
 
 
-def test_evaluation_rejects_unknown_skill_labels(tmp_path: Path) -> None:
-    dataset = tmp_path / "bad-labels.jsonl"
-    dataset.write_text(
+def test_evaluation_rejects_unknown_skill_labels() -> None:
+    dataset = io.StringIO(
         '{"id":"job-001","description":"Python",'
-        '"expected_skills":["Unknown skill"]}\n',
-        encoding="utf-8",
+        '"expected_skills":["Unknown skill"]}\n'
     )
+    with pytest.raises(ValueError, match="Unknown skill labels on line 1"):
+        load_examples(dataset)
 
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), str(dataset)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
 
-    assert result.returncode == 2
-    assert "Unknown skill labels on line 1" in result.stderr
-    assert "Python" not in result.stderr
+@pytest.mark.skill_dataset_evaluation
+def test_labeled_skill_dataset(
+    request: pytest.FixtureRequest,
+    record_property: Callable[[str, object], None],
+) -> None:
+    dataset = Path(request.config.getoption("--skill-evaluation-dataset"))
+    with dataset.open(encoding="utf-8") as stream:
+        report = evaluate_examples(load_examples(stream))
+    # The report deliberately contains no description text. Dataset IDs and
+    # source labels may still be sensitive; report only when explicitly asked.
+    output = json.dumps(report, indent=2, sort_keys=True)
+    record_property("skill_extraction_report", output)
+    print(output)

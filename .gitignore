@@ -17,3 +17,6 @@ web/.vite/
 /benchmarks/*
 !/benchmarks/companies.json
 !/benchmarks/validate_providers.py
+
+# Local evaluation reports may contain sensitive dataset labels.
+/evaluation-reports/

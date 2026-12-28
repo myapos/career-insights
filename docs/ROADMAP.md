@@ -106,7 +106,7 @@ adding new features.
 - Assistant-search path: pass question context and the typed filter schema to the consented model. For role matching, send only bounded candidate job titles under explicit consent; validate selected identifiers and apply exact title selections and other filters with deterministic local SQL. Disclose unsupported criteria, model selection, and matching limitations. See [ADR 0024](adr/0024-cloud-title-matching.md).
 - Bounded LangGraph workflows for research/advice where stateful reasoning is justified.
 - Grounded conversational assistant with natural-language job/market queries, contextual follow-ups, references to underlying records, privacy-aware conversation history, and streaming responses.
-- Typed tools, conditional/parallel routing, persistent checkpoints, resumability, bounded loops, verification, error recovery, SSE progress, approval interrupts, and an execution view for debugging.
+- Typed tools, conditional/parallel routing, process-local checkpoints and in-session resumability, bounded loops, verification, error recovery, SSE progress, approval interrupts, and an execution view for debugging. Workflow state is lost on server restart; durable recovery is not a Phase 6 requirement.
 - Langfuse deployment/configuration, prompt versioning, golden datasets, model/provider comparison, latency benchmarks, and regression evaluation harness. Evaluate interpretation against exact filter fields and unsupported criteria; keep live-provider evaluation opt-in and separate from deterministic offline tests.
 
 **Possible candidate-assistant use cases**
@@ -176,6 +176,16 @@ available. Its core application workflow must remain usable without a model.
 - User settings for notification preferences, schedules, watchlists, provider/model configuration (including ingestion page budgets), privacy/fallback policy, and data retention.
 
 **Exit gate:** duplicate execution tests, approval audit trail, and simulated failure recovery pass.
+
+## Post–Phase 7 wish list
+
+These are possible future improvements, not committed scope or phase exit gates.
+
+- Revisit durable company-research checkpoints and restart recovery if there is
+  a demonstrated need. Any future proposal must address state retention and
+  deletion, session authorization, approval validity, and uncertain external
+  request outcomes. The current workflow remains process-local; see
+  [ADR 0026](adr/0026-phase-6-company-research-workflow.md).
 
 ## Cross-cutting work in every phase
 

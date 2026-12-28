@@ -1,0 +1,7 @@
+[
+  {"id":"frontend-variants","questions":["Find frontend developer jobs"],"titles":["Frontend Engineer","React Developer","Backend Engineer","Product Designer"],"expected":[0,1]},
+  {"id":"data-engineering","questions":["Find data engineering roles"],"titles":["Data Engineer","Senior Data Platform Engineer","Data Analyst","Sales Manager"],"expected":[0,1]},
+  {"id":"security","questions":["Find cybersecurity jobs"],"titles":["Security Engineer","Information Security Analyst","Software Engineer","Account Executive"],"expected":[0,1]},
+  {"id":"no-match","questions":["Find nursing jobs"],"titles":["Software Engineer","Product Manager","Accountant"],"expected":[]},
+  {"id":"fullstack","questions":["Find full stack software developer roles"],"titles":["Full Stack Developer","Full-Stack Software Engineer","Frontend Developer","Recruiter"],"expected":[0,1]}
+]
