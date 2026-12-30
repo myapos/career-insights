@@ -18,7 +18,7 @@ async function copyExampleSearch() {
     <p v-if="!turns.length" class="example">
       Try “{{ exampleSearch }}”
       <IconButton :icon="Copy" label="Copy example search" plain hide-tooltip @click="copyExampleSearch" />.
-      Results use the listings currently stored in CareerSignal.
+      Results use the listings currently stored in CareerInsights.
     </p>
     <article v-for="(turn, index) in turns" :key="index" class="turn">
       <p><strong>You:</strong> {{ turn.question }}</p>
@@ -48,7 +48,7 @@ async function copyExampleSearch() {
           <small>{{ job.location_text || 'Location unspecified' }} · {{ job.work_policy || 'Work policy unspecified' }} · {{ job.display_provider_id }}<template v-if="job.observed_at"> · observed {{ date(job.observed_at) }}</template><template v-if="job.stale"> · stale</template></small>
         </li>
       </ul>
-      <small>Interpreted by {{ turn.result.provider }} / {{ turn.result.model }}<template v-if="turn.result.planning_cached"> · cached interpretation</template>. Results are from CareerSignal’s stored data.</small>
+      <small>Interpreted by {{ turn.result.provider }} / {{ turn.result.model }}<template v-if="turn.result.planning_cached"> · cached interpretation</template>. Results are from CareerInsights’ stored data.</small>
       <small v-if="turn.result.fallback_reason">{{ turn.result.fallback_reason }}</small>
     </article>
   </div>

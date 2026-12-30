@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Copy, FileSearch, FileText, RotateCw, Search, Send, Trash2 } from '@lucide/vue'
+import { Copy, FileSearch, FileText, LogIn, RotateCw, Search, Send, Trash2 } from '@lucide/vue'
 import IconButton from '@/shared/IconButton.vue'
 import AssistantInput from '@/shared/AssistantInput.vue'
 import ResearchText from '@/features/company-research/ResearchText.vue'
@@ -10,7 +10,7 @@ import { listingText, safeLink } from '@/shared/utils/display'
 
 const props = defineProps<{ jobId: string }>()
 const {
-  run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
+  run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, showSignIn, runUnavailable, question, newQuery, cloudAnswerConsent,
   selectedSourceIds, allSourcesSelected, someSourcesSelected,
   profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
   cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
@@ -72,7 +72,9 @@ async function copyQuestion(question: string) {
     </details>
 
     <p v-if="loading && !generatingDraft" role="status">Working…</p>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="error" class="error" role="alert">
+      {{ error }} <IconButton v-if="showSignIn" :icon="LogIn" label="Open account sign-in" href="/account" plain />
+    </p>
     <p v-if="run?.status === 'cancelled'" role="status">Research cleared.</p>
 
     <div v-if="run?.status === 'awaiting_search_approval'" class="panel approval">

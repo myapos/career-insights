@@ -726,9 +726,7 @@ def test_uncertain_discovery_failure_cannot_be_retried() -> None:
     assert search.calls == 1
 
 
-def test_observation_snapshot_is_isolated_and_available_during_search() -> (
-    None
-):
+def test_should_isolate_observations_and_allow_reads_during_search() -> None:
     started = Event()
     release = Event()
 
@@ -768,7 +766,7 @@ def test_observation_snapshot_is_isolated_and_available_during_search() -> (
         service.observation_snapshot(scope="browser-1", run_id=run_id)
 
 
-def test_progress_records_unexpected_search_failure_without_details(
+def test_should_record_search_failure_without_exposing_details(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = CompanyResearchService()

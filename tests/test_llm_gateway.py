@@ -1698,7 +1698,7 @@ def test_model_refusals_and_multiple_calls_do_not_trigger_fallback(
     assert attempts == ["openrouter/free"]
 
 
-def test_cloudflare_stream_validates_completion() -> None:
+def test_should_stream_cloudflare_text_and_return_completed_answer() -> None:
     from careersignal.llm_gateway import research_response_stream
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1741,7 +1741,7 @@ def test_cloudflare_stream_validates_completion() -> None:
 
 
 @pytest.mark.parametrize("problem", ["model", "truncated"])
-def test_cloudflare_stream_rejects_invalid_or_truncated_response(
+def test_should_reject_cloudflare_stream_with_wrong_model_or_truncation(
     problem: str,
 ) -> None:
     from careersignal.llm_gateway import research_response_stream
@@ -1783,7 +1783,7 @@ def test_cloudflare_stream_rejects_invalid_or_truncated_response(
     assert parts == ([] if problem == "model" else ["partial"])
 
 
-def test_openrouter_stream_requires_verified_free_model() -> None:
+def test_should_stream_openrouter_answer_from_verified_free_model() -> None:
     from careersignal.llm_gateway import research_response_stream
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1832,7 +1832,7 @@ def test_openrouter_stream_requires_verified_free_model() -> None:
     assert result.model == "test/a:free"
 
 
-def test_ollama_stream_uses_selected_installed_model() -> None:
+def test_should_stream_ollama_answer_from_selected_installed_model() -> None:
     from careersignal.llm_gateway import research_response_stream
 
     def handler(request: httpx.Request) -> httpx.Response:

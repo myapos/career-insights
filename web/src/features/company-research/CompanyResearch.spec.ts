@@ -198,9 +198,9 @@ describe('company research page', () => {
     }
   })
 
-  it('shows a browser-session error when signed out', async () => {
+  it('should show a sign-in link when research requires a session', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
-      enabled: false,
+      enabled: true,
       authenticated: false,
       csrf_token: null,
     })
@@ -212,10 +212,28 @@ describe('company research page', () => {
     try {
       await vi.waitFor(() =>
         expect(host.textContent).toContain(
-          'A local browser session is required',
+          'Sign in with Google to start research.',
         ),
       )
+      const link = host.querySelector('a[href="/account"]')
+      expect(link?.getAttribute('aria-label')).toBe('Open account sign-in')
+      expect(link?.querySelector('svg')).not.toBeNull()
       expect(post).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should explain when sign-in is unavailable without offering a broken link', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ enabled: false, authenticated: false, csrf_token: null })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Google sign-in is unavailable'))
+      expect(host.querySelector('a[href="/account"]')).toBeNull()
     } finally {
       app.unmount()
       host.remove()

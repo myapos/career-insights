@@ -13,7 +13,7 @@ from careersignal.company_research import CompanyResearchService
 from careersignal.company_research_api import create_company_research_router
 
 
-def test_stream_requires_session_and_sends_only_sanitized_events() -> None:
+def test_should_authorize_and_sanitize_research_progress_stream() -> None:
     service = CompanyResearchService()
     run = service.create(
         scope="browser-1", job_id=uuid4(), job_title="Engineer", company="Lab"
@@ -65,8 +65,8 @@ def test_stream_requires_session_and_sends_only_sanitized_events() -> None:
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("fail", [False, True])
-def test_chat_stream_emits_provisional_then_final_result(
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
+def test_should_stream_provisional_text_then_result_or_safe_error(
     monkeypatch: pytest.MonkeyPatch,
     fail: bool,
 ) -> None:

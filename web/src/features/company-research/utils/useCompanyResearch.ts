@@ -120,6 +120,7 @@ export function useCompanyResearch(
   const generatingDraft = ref(false)
   const editingDraft = ref(false)
   const error = ref('')
+  const showSignIn = ref(false)
   const runUnavailable = ref(false)
   const question = ref('')
   const provisionalAnswer = ref('')
@@ -203,12 +204,16 @@ export function useCompanyResearch(
     if (!jobId() || workflowLoading.value) return
     workflowLoading.value = true
     error.value = ''
+    showSignIn.value = false
     runUnavailable.value = false
     try {
       const session = await api.session()
       authenticated.value = session.authenticated
       if (!session.csrf_token) {
-        error.value = 'A local browser session is required to start research.'
+        showSignIn.value = session.enabled
+        error.value = session.enabled
+          ? 'Sign in with Google to start research.'
+          : 'Google sign-in is unavailable. Configure sign-in to start research.'
         return
       }
       csrfToken.value = session.csrf_token
@@ -422,7 +427,7 @@ export function useCompanyResearch(
   })
 
   return {
-    run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
+    run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, showSignIn, runUnavailable, question, newQuery, cloudAnswerConsent,
     selectedSourceIds, allSourcesSelected, someSourcesSelected,
     profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
     cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,

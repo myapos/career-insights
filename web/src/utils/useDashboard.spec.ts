@@ -23,7 +23,7 @@ describe('dashboard view state', () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue(undefined)
     const { dashboard, unmount } = mountDashboard('/account/')
     try {
-      expect(dashboard.title).toBe('CareerSignal · My Account')
+      expect(dashboard.title).toBe('CareerInsights · My Account')
       expect(dashboard.isAccount).toBe(true)
       expect(get).not.toHaveBeenCalled()
     } finally {
@@ -35,7 +35,7 @@ describe('dashboard view state', () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue(undefined)
     const { dashboard, unmount } = mountDashboard('/watchlist/')
     try {
-      expect(dashboard.title).toBe('CareerSignal · Watchlist')
+      expect(dashboard.title).toBe('CareerInsights · Watchlist')
       expect(get).not.toHaveBeenCalled()
     } finally {
       unmount()

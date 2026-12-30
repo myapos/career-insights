@@ -15,7 +15,7 @@ export function useDashboard(pathname: string) {
   const isCandidate = path === '/candidate'
   const isAccount = path === '/account'
   const isCompanyResearch = path.startsWith('/company-research/')
-  const title = `CareerSignal · ${isAccount ? 'My Account' : isCandidate ? 'Candidate' : isWatchlist ? 'Watchlist' : isCompanyResearch ? 'Company research' : isMarket ? 'Market' : 'Jobs'}`
+  const title = `CareerInsights · ${isAccount ? 'My Account' : isCandidate ? 'Candidate' : isWatchlist ? 'Watchlist' : isCompanyResearch ? 'Company research' : isMarket ? 'Market' : 'Jobs'}`
 
   onMounted(() => {
     if (!isWatchlist && !isCandidate && !isAccount && !isCompanyResearch) void loadMarket()

@@ -507,7 +507,7 @@ def test_company_answer_requires_consent_and_valid_source_references() -> None:
     assert len(requests) == 1
 
 
-def test_streamed_answer_still_rejects_invalid_citations() -> None:
+def test_should_reject_streamed_answer_with_invalid_citations() -> None:
     from careersignal.llm_gateway import research_response_stream
 
     def handler(request: httpx.Request) -> httpx.Response:

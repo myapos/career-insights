@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LogOut, Trash2 } from '@lucide/vue'
+import { LogIn, LogOut, Trash2 } from '@lucide/vue'
 import { onMounted } from 'vue'
 import { useAccountSession } from '@/features/candidate/utils/useCandidateAccount'
 import IconButton from '@/shared/IconButton.vue'
@@ -14,7 +14,7 @@ const {
 onMounted(load)
 
 function confirmDeletion() {
-  if (window.confirm('Permanently delete your CareerSignal profile and sign out? Your Google account will be unaffected.')) {
+  if (window.confirm('Permanently delete your CareerInsights profile and sign out? Your Google account will be unaffected.')) {
     void deleteProfile()
   }
 }
@@ -39,7 +39,7 @@ function confirmDeletion() {
           :disabled="!canWrite || signingOut"
           @click="logout"
         />
-        <a v-else-if="session.enabled" class="button-link" href="/api/v1/auth/google">Sign in with Google</a>
+        <IconButton v-else-if="session.enabled" :icon="LogIn" label="Sign in with Google" href="/api/v1/auth/google" plain align="end" />
       </div>
       <p v-if="session.authenticated && session.email">{{ session.email }}</p>
       <p v-if="completed === 'deleted'" role="status">Your profile was deleted and you’re signed out.</p>
@@ -49,7 +49,7 @@ function confirmDeletion() {
       <p v-else>Sign in to save your profile. Google will bring you back to the Candidate page.</p>
       <section>
         <h2>Candidate profile</h2>
-        <p>CareerSignal saves your skills and details in its database on this computer. Google verifies your identity and receives no profile edits.</p>
+        <p>CareerInsights saves your skills and details in its database on this computer. Google verifies your identity and receives no profile edits.</p>
         <a href="/candidate">{{ session.authenticated ? 'Edit candidate profile' : 'Try the sample CV' }}</a>
       </section>
       <section v-if="session.authenticated" class="session-row">

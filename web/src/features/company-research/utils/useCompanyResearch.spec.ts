@@ -98,7 +98,8 @@ describe('useCompanyResearch', () => {
     await research.create()
 
     expect(research.authenticated.value).toBe(false)
-    expect(research.error.value).toContain('browser session')
+    expect(research.error.value).toContain('Google sign-in is unavailable')
+    expect(research.showSignIn.value).toBe(false)
     expect(research.canDraft.value).toBe(false)
   })
 
