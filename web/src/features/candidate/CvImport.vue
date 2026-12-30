@@ -12,7 +12,7 @@ const { suggestions, checked, error, busy, choose, clear, apply, applyAll } = us
 <template>
   <fieldset>
     <legend>Import skills from your CV</legend>
-    <p>Choose a PDF, DOCX, or ODT with selectable text, up to 2 MiB. CareerSignal reads it locally and discards the file. Only skills you add and save become part of your saved profile.</p>
+    <p>Choose a PDF, DOCX, or ODT with selectable text, up to 2 MiB. CareerInsights reads it locally and discards the file. Only skills you add and save become part of your saved profile.</p>
     <input type="file" accept=".pdf,.docx,.odt" aria-label="Choose a CV" @change="choose($event, token)">
     <p v-if="busy" role="status">Reading your CV…</p>
     <p v-if="error" class="import-error" role="alert">

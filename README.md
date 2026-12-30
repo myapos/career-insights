@@ -1,10 +1,14 @@
-# CareerSignal
+# CareerInsights
 
-CareerSignal is a local-first, open-source career and job-market intelligence platform. Its long-term goal is to combine multi-source job discovery, explainable candidate matching, market analytics, and approval-gated career workflows in a production-quality reference implementation.
+CareerInsights is a local-first, open-source career and job-market intelligence platform. Its long-term goal is to combine multi-source job discovery, explainable candidate matching, market analytics, and approval-gated career workflows in a production-quality reference implementation.
 
 **Under active development.** Market intelligence is complete; candidate profiles and matching are in progress.
 
 ## Quick start
+
+The public product name is **CareerInsights**. For backward compatibility, the
+internal Python package and CLI remain `careersignal` (for example,
+`python -m careersignal`).
 
 From the repository root, install Docker Compose, [uv](https://docs.astral.sh/uv/getting-started/installation/),
 Python 3.12, and Node.js 22.12 or newer. For a new database, complete the
@@ -117,7 +121,7 @@ sending questions and job titles to that server. Alternatively, select cloud
 and check the cloud AI consent box to send each submitted question, up to
 four previous questions, and candidate stored
 job titles to configured cloud providers for interpretation. Titles may contain
-identifying information. CareerSignal may route a request to another
+identifying information. CareerInsights may route a request to another
 configured provider when needed; the provider and model used appear with the
 results. Consent remains checked until you uncheck it or leave the page; it is
 not saved. Do not enter CV content, contact details, or other personal
@@ -279,7 +283,7 @@ excluded when eligibility is selected. Employer-country or target-market
 filtering is not currently supported; the assistant should report it rather
 than treat it as a listing location. Check the displayed filters and any
 unsupported criteria before interpreting the results.
-CareerSignal applies them to locally stored listings and displays the total,
+CareerInsights applies them to locally stored listings and displays the total,
 up to ten jobs, provider attribution, and original links. This does not refresh
 job providers. Listings may be stale or incomplete. The assistant does not yet
 answer general market questions or search the web.
@@ -314,10 +318,6 @@ Compare identical cases and dataset fingerprints, and repeat runs; results can
 vary. Latency includes network and gateway time and is not a
 controlled benchmark. JUnit reports may include test failure details; keep them
 local if they contain information you do not want to share.
-The project owner also confirmed manually testing the Job assistant on
-2026-12-26; no repeatable test protocol or outcome report was recorded. See the
-[evaluation notes](docs/EVALUATION.md#phase-6-job-assistant-manual-check).
-
 When Cloudflare Workers AI is configured, it is the preferred provider for
 assistant searches. Configure `CLOUDFLARE_ACCOUNT_ID`,
 `CLOUDFLARE_API_TOKEN`, and
@@ -486,7 +486,7 @@ Run `canonicalize` after syncing. It reuses a single compatible canonical job wh
 
 Use `dedup-candidates --pending-only --limit 25` to browse the review queue. Pass the returned `next_offset` as `--offset` to fetch the next page. Use the source UUIDs from a strong candidate with `dedup-merge FIRST_UUID SECOND_UUID`. The command moves the observations of one stable provider listing together and returns a merge event ID. Use `dedup-reverse EVENT_ID` to restore the prior links and follow any refresh links recorded after the merge. Reverse newer dependent merges first. Title, company, and location matches alone require review.
 
-For cross-provider matching, verify the identity on the employer's official site before recording it with `dedup-verify-identity SOURCE_UUID --employer-id EMPLOYER --evidence-url URL --requisition-id ID`. You can supply `--employer-job-url URL` in place of the requisition ID. Use the same employer ID for both observations. CareerSignal records the supplied source and uses the identity when scanning and merging.
+For cross-provider matching, verify the identity on the employer's official site before recording it with `dedup-verify-identity SOURCE_UUID --employer-id EMPLOYER --evidence-url URL --requisition-id ID`. You can supply `--employer-job-url URL` in place of the requisition ID. Use the same employer ID for both observations. CareerInsights records the supplied source and uses the identity when scanning and merging.
 
 ### Market read API
 
@@ -503,7 +503,7 @@ Follow the [Google OAuth 2.0 sign-in guide](docs/google-sign-in.md) to create a
 development project, register the web client, configure `.env`, and test profile
 persistence. The guide includes a check for missing settings that keeps secrets private.
 
-Google verifies your identity through OpenID Connect. CareerSignal saves your
+Google verifies your identity through OpenID Connect. CareerInsights saves your
 profile in PostgreSQL. You can try the fictional sample without configuring Google.
 
 ### Vue dashboard
@@ -594,53 +594,30 @@ whose response was lost.
 - Useful non-AI behavior when no model provider is available.
 - Incremental milestones with measurable acceptance criteria.
 
-## Proposed architecture
+## Architecture
 
-CareerSignal will begin as a modular monolith with independently testable adapters and workers:
-
-```text
-Documented APIs / RSS
-          │
-          ▼
- Provider adapters → raw source records → normalization → duplicate candidates
-          │                                      │              │
-          └──────── attribution/health ──────────┘              ▼
-                                                     canonical jobs + provenance
-                                                                │
-                                                         PostgreSQL/Supabase
-```
-
-FastAPI will expose use cases, PostgreSQL will be the system of record, and a separate worker process will run ingestion jobs. Vue will be introduced only after the data foundation is demonstrably reliable. LangGraph, n8n, vector search, and LLM enrichment are planned for later phases and begin only when a concrete workflow and its evidence justify them.
+CareerInsights is implemented as a modular monolith with independently testable
+adapters and application use cases. FastAPI exposes the HTTP API and CLI entry
+points, PostgreSQL/Supabase is the system of record, and Vue provides the web
+interface. Provider adapters keep external payloads at the boundary and map
+them into versioned source records and the canonical domain model.
 
 See [the product requirements](docs/PRD.md), [architecture](docs/ARCHITECTURE.md), [provider portfolio](docs/PROVIDERS.md), [provider compliance review](docs/PROVIDER_COMPLIANCE.md), [roadmap](docs/ROADMAP.md), and [current project status](docs/STATUS.md).
-
-## Initial milestone
-
-Milestone 1 will deliver:
-
-- Reproducible local Supabase PostgreSQL and Studio infrastructure.
-- A canonical job model separated from immutable or minimally transformed source records.
-- A provider contract plus two low-friction public API/RSS adapters and deterministic fixtures.
-- Normalization and staged, explainable duplicate detection.
-- Database migrations, retention metadata, provider-run tracking, and quality checks.
-- Unit and integration tests for normalization, provenance, idempotency, and duplicate decisions.
-
-It explicitly excludes the frontend, CV ingestion, matching, agents, n8n workflows, embeddings, and external LLM calls.
 
 ## Status and decisions needed
 
 See the [project status](docs/STATUS.md) for phase progress and verification evidence.
 
-## Repository map (planned)
+## Repository map
 
 ```text
-apps/          API, worker, and later web application
-packages/      Python domain/application/provider packages
-infra/         Compose, Supabase, observability, and n8n configuration
-db/            Migrations, seeds, and SQL quality checks
-tests/         Cross-package integration, contract, and end-to-end tests
-docs/          Product, architecture, roadmap, ADRs, and diagrams
-fixtures/      Synthetic and provider-contract test data
+src/careersignal/  Python domain, application, adapters, API, and CLI
+web/               Vue and TypeScript frontend
+db/                Migrations, seeds, and database quality checks
+tests/             Backend unit, integration, contract, and end-to-end tests
+benchmarks/        Deterministic benchmark fixtures and reports
+docs/              Product, architecture, roadmap, ADRs, and diagrams
+scripts/           Local development and verification helpers
 ```
 
 ## Contributing and agent guidance
@@ -649,6 +626,6 @@ Read [AGENTS.md](AGENTS.md) before making changes. Never commit secrets, persona
 
 ## License
 
-CareerSignal's code is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for project attribution. Third-party job listings remain subject to their providers' terms.
+CareerInsights' code is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for project attribution. Third-party job listings remain subject to their providers' terms.
 
-If you host a modified version, please credit CareerSignal in your About page.
+If you host a modified version, please credit CareerInsights in your About page.

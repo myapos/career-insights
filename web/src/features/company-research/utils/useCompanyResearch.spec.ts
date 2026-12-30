@@ -98,7 +98,8 @@ describe('useCompanyResearch', () => {
     await research.create()
 
     expect(research.authenticated.value).toBe(false)
-    expect(research.error.value).toContain('browser session')
+    expect(research.error.value).toContain('Google sign-in is unavailable')
+    expect(research.showSignIn.value).toBe(false)
     expect(research.canDraft.value).toBe(false)
   })
 
@@ -343,7 +344,10 @@ describe('useCompanyResearch', () => {
       }),
       approveSearch: vi.fn(),
       approveSources: vi.fn(),
-      chat: vi.fn().mockReturnValue(new Promise((resolve) => { finishChat = resolve })),
+      chat: vi.fn().mockImplementation((_id, _payload, _csrf, onDelta) => {
+        onDelta('Provisional answer')
+        return new Promise((resolve) => { finishChat = resolve })
+      }),
       draft: vi.fn().mockReturnValue(new Promise((resolve) => { finishDraft = resolve })),
       cancel: vi.fn(),
       retry: vi.fn(),
@@ -358,6 +362,7 @@ describe('useCompanyResearch', () => {
 
     const chatPending = research.sendQuestion()
     expect(research.chatLoading.value).toBe(true)
+    expect(research.provisionalAnswer.value).toBe('Provisional answer')
     expect(research.draftLoading.value).toBe(false)
 
     const draftPending = research.editDraft()
@@ -375,6 +380,7 @@ describe('useCompanyResearch', () => {
       },
     })
     await chatPending
+    expect(research.provisionalAnswer.value).toBe('')
     expect(research.chatLoading.value).toBe(false)
     expect(research.draftLoading.value).toBe(true)
 
@@ -389,6 +395,32 @@ describe('useCompanyResearch', () => {
     expect(research.loading.value).toBe(false)
     expect(research.run.value?.conversation[0]?.answer).toBe('It does work.')
     expect(research.run.value?.draft?.text).toBe('Short draft')
+  })
+
+  it('should discard provisional text if final validation fails', async () => {
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValue({
+        run_id: 'run-1', status: 'ready', provider: 'tavily',
+        sources: [], evidence: [], conversation: [], draft: null,
+      }),
+      approveSearch: vi.fn(), approveSources: vi.fn(),
+      chat: vi.fn().mockImplementation((_id, _payload, _csrf, onDelta) => {
+        onDelta('unvalidated text')
+        return Promise.reject(new ApiError(503, 'Validation failed'))
+      }),
+      draft: vi.fn(), cancel: vi.fn(), retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.question.value = 'Question'
+    research.cloudAnswerConsent.value = true
+    const pending = research.sendQuestion()
+    expect(research.provisionalAnswer.value).toBe('unvalidated text')
+    await pending
+    expect(research.provisionalAnswer.value).toBe('')
+    expect(research.run.value?.conversation).toEqual([])
+    expect(research.error.value).toContain('Validation failed')
   })
 
   it('should ignore a generation response received after cancellation', async () => {

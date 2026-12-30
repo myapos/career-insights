@@ -26,6 +26,10 @@ describe('My Account', () => {
   it('should offer Google sign-in without loading private candidate details', async () => {
     mount(false)
     await vi.waitFor(() => expect(host.querySelector('a[href="/api/v1/auth/google"]')).toBeTruthy())
+    const signIn = host.querySelector('a[href="/api/v1/auth/google"]')!
+    expect(signIn.getAttribute('aria-label')).toBe('Sign in with Google')
+    expect(signIn.querySelector('svg')).toBeTruthy()
+    expect(signIn.parentElement?.querySelector('.tooltip')?.textContent).toContain('Sign in with Google')
     expect(api.get).toHaveBeenCalledTimes(1)
     expect(host.querySelector('button[aria-label="Delete profile"]')).toBeNull()
   })

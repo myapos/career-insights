@@ -15,6 +15,27 @@ describe('company research page', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('should show a retry when the execution stream is unavailable', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'csrf-token' })
+    vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue({
+      run_id: 'run-1', status: 'awaiting_search_approval', provider: 'not_configured',
+      sources: [], evidence: [], conversation: [], draft: null,
+    })
+    const fetcher = vi.spyOn(window, 'fetch').mockRejectedValue(new Error('offline'))
+    const host = document.createElement('div')
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Progress is unavailable.'))
+      expect(host.querySelector('summary')?.textContent).toContain('Research execution')
+      const retry = host.querySelector<HTMLButtonElement>('[aria-label="Retry progress"]')!
+      retry.click()
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('should copy each sample evidence question', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
@@ -57,6 +78,14 @@ describe('company research page', () => {
       conversation: [], draft: null,
     }
     const post = vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue(ready)
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/chat/stream')) return new Response('', { status: 503 })
+      const headers = init?.headers as Record<string, string>
+      const result = await post('/company-research/runs/run-1/chat', JSON.parse(String(init?.body)), 'csrf-token', {
+        'Idempotency-Key': headers['Idempotency-Key']!,
+      })
+      return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`)
+    })
     const host = document.createElement('div')
     document.body.appendChild(host)
     const app = createApp(CompanyResearch, { jobId: 'job-1' })
@@ -169,9 +198,9 @@ describe('company research page', () => {
     }
   })
 
-  it('shows a browser-session error when signed out', async () => {
+  it('should show a sign-in link when research requires a session', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({
-      enabled: false,
+      enabled: true,
       authenticated: false,
       csrf_token: null,
     })
@@ -183,10 +212,28 @@ describe('company research page', () => {
     try {
       await vi.waitFor(() =>
         expect(host.textContent).toContain(
-          'A local browser session is required',
+          'Sign in with Google to start research.',
         ),
       )
+      const link = host.querySelector('a[href="/account"]')
+      expect(link?.getAttribute('aria-label')).toBe('Open account sign-in')
+      expect(link?.querySelector('svg')).not.toBeNull()
       expect(post).not.toHaveBeenCalled()
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should explain when sign-in is unavailable without offering a broken link', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ enabled: false, authenticated: false, csrf_token: null })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Google sign-in is unavailable'))
+      expect(host.querySelector('a[href="/account"]')).toBeNull()
     } finally {
       app.unmount()
       host.remove()
@@ -343,6 +390,14 @@ describe('company research page', () => {
           },
         ],
       })
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/chat/stream')) return new Response('', { status: 503 })
+      const headers = init?.headers as Record<string, string>
+      const result = await post('/company-research/runs/run-1/chat', JSON.parse(String(init?.body)), 'csrf-token', {
+        'Idempotency-Key': headers['Idempotency-Key']!,
+      })
+      return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`)
+    })
     const host = document.createElement('div')
     document.body.appendChild(host)
     const app = createApp(CompanyResearch, { jobId: 'job-1' })

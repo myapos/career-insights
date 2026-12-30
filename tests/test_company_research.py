@@ -724,3 +724,68 @@ def test_uncertain_discovery_failure_cannot_be_retried() -> None:
     with pytest.raises(CompanyResearchError):
         service.retry(scope="browser", run_id=run_id)
     assert search.calls == 1
+
+
+def test_should_isolate_observations_and_allow_reads_during_search() -> None:
+    started = Event()
+    release = Event()
+
+    class BlockingSearch(FakeSearch):
+        def discover(self, query: str) -> list[SearchSource]:
+            started.set()
+            assert release.wait(5)
+            return super().discover(query)
+
+    service = CompanyResearchService(search=BlockingSearch())
+    run = service.create(
+        scope="browser-1", job_id=uuid4(), job_title="Engineer", company="Lab"
+    )
+    run_id = UUID(str(run["run_id"]))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            service.approve_search,
+            scope="browser-1",
+            run_id=run_id,
+            search_hash=str(run["search_hash"]),
+            search_approval_version=int(str(run["search_approval_version"])),
+        )
+        try:
+            assert started.wait(5)
+            events = service.observation_snapshot(
+                scope="browser-1", run_id=run_id
+            )
+            assert events[-1]["stage"] == "search"
+            assert events[-1]["outcome"] == "started"
+            with pytest.raises(RunNotFound):
+                service.observation_snapshot(scope="browser-2", run_id=run_id)
+        finally:
+            release.set()
+        future.result(timeout=5)
+    service.cancel(scope="browser-1", run_id=run_id)
+    with pytest.raises(RunNotFound):
+        service.observation_snapshot(scope="browser-1", run_id=run_id)
+
+
+def test_should_record_search_failure_without_exposing_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = CompanyResearchService()
+    run = service.create(
+        scope="browser-1", job_id=uuid4(), job_title="Engineer", company="Lab"
+    )
+    run_id = UUID(str(run["run_id"]))
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("sensitive provider detail")
+
+    monkeypatch.setattr(service._graph, "invoke", fail)
+    with pytest.raises(RuntimeError):
+        service.approve_search(
+            scope="browser-1",
+            run_id=run_id,
+            search_hash=str(run["search_hash"]),
+            search_approval_version=int(str(run["search_approval_version"])),
+        )
+    events = service.observation_snapshot(scope="browser-1", run_id=run_id)
+    assert events[-1]["outcome"] == "failed"
+    assert "sensitive provider detail" not in str(events)

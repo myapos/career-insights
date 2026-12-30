@@ -486,6 +486,22 @@ class CompanyResearchService:
             events = list(self._observations.get(run_id, ()))
         return [event.public() for event in events]
 
+    def observation_snapshot(
+        self, *, scope: str, run_id: UUID
+    ) -> list[dict[str, object]]:
+        """Read sanitized events without blocking an active run operation."""
+        with self._lock:
+            metadata = self._runs.get(run_id)
+            if (
+                metadata is None
+                or metadata.scope != scope
+                or metadata.expires_at <= time.monotonic()
+            ):
+                raise RunNotFound("The research run is unavailable.")
+            return [
+                event.public() for event in self._observations.get(run_id, ())
+            ]
+
     def _config(self, run_id: UUID) -> RunnableConfig:
         return {"configurable": {"thread_id": str(run_id)}}
 
@@ -1047,16 +1063,21 @@ class CompanyResearchService:
             raise ApprovalRejected(
                 "The search approval no longer matches this run."
             )
-        result = self._graph.invoke(
-            Command(
-                resume={
-                    "approved": True,
-                    "search_hash": search_hash,
-                    "search_approval_version": search_approval_version,
-                }
-            ),
-            self._config(run_id),
-        )
+        self._observe(run_id, scope, stage="search", outcome="started")
+        try:
+            result = self._graph.invoke(
+                Command(
+                    resume={
+                        "approved": True,
+                        "search_hash": search_hash,
+                        "search_approval_version": search_approval_version,
+                    }
+                ),
+                self._config(run_id),
+            )
+        except Exception:
+            self._observe(run_id, scope, stage="search", outcome="failed")
+            raise
         self._observe(
             run_id,
             scope,
@@ -1096,16 +1117,21 @@ class CompanyResearchService:
             raise ApprovalRejected(
                 "Select distinct sources discovered for this run."
             )
-        result = self._graph.invoke(
-            Command(
-                resume={
-                    "approved": True,
-                    "source_ids": list(dict.fromkeys(source_ids)),
-                    "source_approval_version": source_approval_version,
-                }
-            ),
-            self._config(run_id),
-        )
+        self._observe(run_id, scope, stage="retrieve", outcome="started")
+        try:
+            result = self._graph.invoke(
+                Command(
+                    resume={
+                        "approved": True,
+                        "source_ids": list(dict.fromkeys(source_ids)),
+                        "source_approval_version": source_approval_version,
+                    }
+                ),
+                self._config(run_id),
+            )
+        except Exception:
+            self._observe(run_id, scope, stage="retrieve", outcome="failed")
+            raise
         self._observe(
             run_id,
             scope,
@@ -1196,7 +1222,13 @@ class CompanyResearchService:
             "generation_provider": provider,
             "generation_model": model,
         }
-        result = self._graph.invoke(chat_state, self._config(run_id))
+        self._observe(run_id, scope, stage="answer", outcome="started")
+        try:
+            result = self._graph.invoke(chat_state, self._config(run_id))
+        except Exception:
+            self._observe(run_id, scope, stage="answer", outcome="failed")
+            raise
+        self._observe(run_id, scope, stage="answer", outcome="completed")
         return self.public_state(run_id, scope, result)
 
     @_serialized

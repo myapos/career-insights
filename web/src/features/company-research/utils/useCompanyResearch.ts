@@ -26,15 +26,15 @@ interface CompanyResearchApi {
   create(jobId: string, csrfToken: string, query?: string): Promise<CompanyResearchRun>
   approveSearch(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
   approveSources(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
-  chat(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
+  chat(runId: string, payload: object, csrfToken: string, onDelta: (text: string) => void, signal: AbortSignal): Promise<CompanyResearchRun>
   draft(runId: string, payload: object, csrfToken: string): Promise<CompanyResearchRun>
   cancel(runId: string, csrfToken: string): Promise<CompanyResearchRun>
   retry(runId: string, csrfToken: string): Promise<CompanyResearchRun>
 }
 
-function generationRequest() {
+function generationRequest(stream = false) {
   let pending: { signature: string; key: string } | undefined
-  return async (path: string, payload: object, csrfToken: string) => {
+  return async (path: string, payload: object, csrfToken: string, onDelta?: (text: string) => void, signal?: AbortSignal) => {
     const bytes = new TextEncoder().encode(JSON.stringify([path, payload]))
     const digest = await crypto.subtle.digest('SHA-256', bytes)
     const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -42,15 +42,48 @@ function generationRequest() {
       pending = { signature, key: crypto.randomUUID() }
     }
     const current = pending
-    const result = await postJsonWithCsrf<CompanyResearchRun>(path, payload, csrfToken, {
-      'Idempotency-Key': current.key,
-    })
+    let result: CompanyResearchRun
+    if (!stream) {
+      result = await postJsonWithCsrf<CompanyResearchRun>(path, payload, csrfToken, {
+        'Idempotency-Key': current.key,
+      })
+    } else {
+      const response = await fetch('/api/v1' + path + '/stream', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken,
+          'Idempotency-Key': current.key }, body: JSON.stringify(payload), signal,
+      })
+      if (!response.ok || !response.body) throw new ApiError(response.status)
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let completed: CompanyResearchRun | undefined
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let end = buffer.indexOf('\n\n')
+        while (end !== -1) {
+          const frame = buffer.slice(0, end)
+          buffer = buffer.slice(end + 2)
+          const data = frame.split('\n').find((line) => line.startsWith('data: '))
+          if (data) {
+            const parsed: unknown = JSON.parse(data.slice(6))
+            if (frame.startsWith('event: delta\n') && typeof parsed === 'string') onDelta?.(parsed)
+            if (frame.startsWith('event: error\n')) throw new ApiError(503, String(parsed))
+            if (frame.startsWith('event: complete\n')) completed = parsed as CompanyResearchRun
+          }
+          end = buffer.indexOf('\n\n')
+        }
+      }
+      if (!completed) throw new ApiError(503, 'The answer stream ended unexpectedly.')
+      result = completed
+    }
     if (pending === current) pending = undefined
     return result
   }
 }
 
-const chatRequest = generationRequest()
+const chatRequest = generationRequest(true)
 const draftRequest = generationRequest()
 const defaultApi: CompanyResearchApi = {
   session: () => get<AuthSession>('/auth/session'),
@@ -60,8 +93,8 @@ const defaultApi: CompanyResearchApi = {
     postJsonWithCsrf(`/company-research/runs/${runId}/approve-search`, payload, csrfToken),
   approveSources: (runId, payload, csrfToken) =>
     postJsonWithCsrf(`/company-research/runs/${runId}/approve-sources`, payload, csrfToken),
-  chat: (runId, payload, csrfToken) =>
-    chatRequest(`/company-research/runs/${runId}/chat`, payload, csrfToken),
+  chat: (runId, payload, csrfToken, onDelta, signal) =>
+    chatRequest(`/company-research/runs/${runId}/chat`, payload, csrfToken, onDelta, signal),
   draft: (runId, payload, csrfToken) =>
     draftRequest(`/company-research/runs/${runId}/draft`, payload, csrfToken),
   cancel: (runId, csrfToken) =>
@@ -87,8 +120,11 @@ export function useCompanyResearch(
   const generatingDraft = ref(false)
   const editingDraft = ref(false)
   const error = ref('')
+  const showSignIn = ref(false)
   const runUnavailable = ref(false)
   const question = ref('')
+  const provisionalAnswer = ref('')
+  let chatController: AbortController | undefined
   const newQuery = ref('')
   const cloudAnswerConsent = ref(false)
   const selectedSourceIds = ref<string[]>([])
@@ -168,12 +204,16 @@ export function useCompanyResearch(
     if (!jobId() || workflowLoading.value) return
     workflowLoading.value = true
     error.value = ''
+    showSignIn.value = false
     runUnavailable.value = false
     try {
       const session = await api.session()
       authenticated.value = session.authenticated
       if (!session.csrf_token) {
-        error.value = 'A local browser session is required to start research.'
+        showSignIn.value = session.enabled
+        error.value = session.enabled
+          ? 'Sign in with Google to start research.'
+          : 'Google sign-in is unavailable. Configure sign-in to start research.'
         return
       }
       csrfToken.value = session.csrf_token
@@ -242,6 +282,9 @@ export function useCompanyResearch(
       || question.value.trim().length > 500
     ) return
     chatLoading.value = true
+    provisionalAnswer.value = ''
+    chatController = new AbortController()
+    const signal = chatController.signal
     error.value = ''
     try {
       const runId = run.value.run_id
@@ -251,13 +294,16 @@ export function useCompanyResearch(
         ...(answerInference.provider.value === 'ollama'
           ? { provider: 'ollama', model: answerInference.model.value }
           : {}),
-      }, csrfToken.value)
+      }, csrfToken.value, (delta) => {
+        if (!signal.aborted && run.value?.run_id === runId && run.value.status !== 'cancelled') provisionalAnswer.value += delta
+      }, signal)
       if (!run.value || run.value.run_id !== runId || run.value.status === 'cancelled') return
       run.value = { ...result, draft: run.value.draft }
       question.value = ''
     } catch (caught) {
       error.value = requestError(caught, 'The follow-up failed.')
     } finally {
+      provisionalAnswer.value = ''
       chatLoading.value = false
     }
   }
@@ -376,11 +422,12 @@ export function useCompanyResearch(
     void create()
   })
   onBeforeUnmount(() => {
+    chatController?.abort()
     window.removeEventListener('beforeunload', warnBeforeUnload)
   })
 
   return {
-    run, generationRouting, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, runUnavailable, question, newQuery, cloudAnswerConsent,
+    run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, workflowLoading, chatLoading, draftLoading, generatingDraft, editingDraft, error, showSignIn, runUnavailable, question, newQuery, cloudAnswerConsent,
     selectedSourceIds, allSourcesSelected, someSourcesSelected,
     profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
     cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,

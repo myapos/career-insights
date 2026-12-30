@@ -505,3 +505,41 @@ def test_company_answer_requires_consent_and_valid_source_references() -> None:
             )
 
     assert len(requests) == 1
+
+
+def test_should_reject_streamed_answer_with_invalid_citations() -> None:
+    from careersignal.llm_gateway import research_response_stream
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chunks = [
+            {
+                "model": CLOUDFLARE_MODEL,
+                "choices": [
+                    {
+                        "delta": {"content": "Claim [Source 9]."},
+                        "finish_reason": None,
+                    }
+                ],
+            },
+            {
+                "model": CLOUDFLARE_MODEL,
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+            },
+        ]
+        return httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(item)}\n\n" for item in chunks),
+        )
+
+    provisional: list[str] = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with (
+            research_response_stream(provisional.append),
+            pytest.raises(
+                ProviderUnavailable, match="invalid source reference"
+            ),
+        ):
+            _generator(client).answer(
+                "Question", EVIDENCE, cloud_approved=True
+            )
+    assert provisional == ["Claim [Source 9]."]

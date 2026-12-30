@@ -39,7 +39,7 @@ function reloadAfterSignOut() {
     <div class="frame">
       <a class="brand" href="/">
         <img src="/careersignal-mark.png" width="32" height="32" alt="">
-        <strong>CareerSignal</strong>
+        <strong>CareerInsights</strong>
       </a>
       <nav class="page-nav" aria-label="Main navigation">
         <a href="/" :aria-current="isMarket || isWatchlist || isCandidate || isAccount ? undefined : 'page'">Jobs</a>
