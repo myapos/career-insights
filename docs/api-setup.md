@@ -121,6 +121,19 @@ Optionally set `CAREERSIGNAL_CODE_REVISION` to the
 40-character lowercase Git commit SHA of the deployed code; omit it if the
 working tree is not clean.
 
+### Assistant search traces
+
+Each signed-in Job assistant search appears as one `job_search` trace with its
+model calls nested under it. The root record's metadata shows `search_type`
+(`semantic` for requests the model had to judge, `structured` for filters only,
+or `unknown` if planning failed), `outcome`, `failure_category`, `model_calls`,
+`role_matching`, `planning_cached`, and for judged searches `evaluation_status`
+and the candidate, match, non-match, and insufficient-evidence counts. Filter
+the Langfuse trace list by the name `job_search`, then by metadata. A cached
+plan or title selection makes no model call. Questions, semantic intent, filter
+values, and listing content are never sent, and signed-out searches are not
+traced.
+
 Delete traces manually in the local Langfuse interface; CareerSignal does not
 enforce a retention period. Settings no longer exposes the incomplete
 candidate-count preview; its existing API remains available, records preview
@@ -174,8 +187,8 @@ Replace `<OLLAMA_HOST>` with your trusted server address; do not include
 `/v1`, a path, credentials, or query parameters. The timeout is optional,
 in seconds, greater than zero and at most 600. From the API host, check
 `curl http://<OLLAMA_HOST>:11434/api/tags`. Sign in and open **Settings →
-AI provider**, select **Ollama** and a discovered model, and save. In **Job assistant**, approve sending search questions and candidate
-job titles to that server. Try a simple skill search, then a role search.
+AI provider**, select **Ollama** and a discovered model, and save. In **Job assistant**, approve sending search questions, candidate
+job titles, and candidate listing details to that server. Try a simple skill search, then a role search.
 The result reports the provider and model. The list includes only installed
 models that Ollama's [`/api/show` capabilities](https://docs.ollama.com/api-reference/show-model-details)
 report as supporting both tools and text generation. If a capability check fails or an older server
@@ -204,7 +217,8 @@ use remote models, independently of CareerSignal's routing.
 
 Cloudflare is the preferred assistant provider when configured. The assistant
 requires explicit cloud AI consent in the UI for each search capability and
-may send questions and candidate job titles to the provider. Do not enter CV
+may send questions, candidate job titles, and candidate listing details (see
+[ADR 0032](adr/0032-assistant-semantic-intent.md)) to the provider. Do not enter CV
 content or personal details in assistant questions.
 
 1. [Sign up or sign in](https://dash.cloudflare.com/sign-up/workers-and-pages)

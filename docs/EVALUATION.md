@@ -154,6 +154,12 @@ criteria guidance and making the employer-country fixture explicit, a rerun
 scored 10/10 exact cases and 90/90 exact fields. The 10/10 result is a single
 live run, not a reproducible provider guarantee; model results can vary.
 
+That run predates the [ADR 0032](adr/0032-assistant-semantic-intent.md) planner
+schema and does not describe current behavior. The cases now cover semantic
+intent and compare `role` and `semantic_intent` by presence only, because their
+wording is free text. No live run has been recorded for the new schema, and
+there is no live evaluation of listing judgments.
+
 ## Phase 6 title-selection evaluation
 
 The [pytest title cases](../tests/test_assistant_title_evaluation.py) use

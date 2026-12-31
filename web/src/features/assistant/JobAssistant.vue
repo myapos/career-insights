@@ -55,7 +55,7 @@ async function closePanel() {
         <h2 id="assistant-title">Job search assistant</h2>
         <button class="icon" type="button" aria-label="Close assistant" title="Close assistant" @click="closePanel"><X :size="20" /></button>
       </header>
-      <p class="notice">Questions and up to 200 job titles are sent to the selected provider and may identify someone. Cloud may use a backup; Ollama does not. Don't include personal information.</p>
+      <p class="notice">Questions, up to 2,000 job titles, and details of up to 200 candidate listings are sent to the selected provider and may identify someone. Cloud may use a backup; Ollama does not. Don't include personal information.</p>
       <AssistantResults :turns="turns" @open-job="openDetails" />
       <form @submit.prevent="search">
         <p v-if="ready" class="notice">AI setting: {{ provider === 'ollama' ? `Ollama / ${model}` : 'Cloud' }}. <a href="/account#ai-provider">Change in Settings</a>.</p>
@@ -67,7 +67,7 @@ async function closePanel() {
             <IconButton :icon="retryAvailable ? RefreshCw : Search" :label="retryAvailable ? 'Retry search' : 'Search jobs'" type="submit" plain :disabled="busy || !ready || modelsLoading || !consent || !question.trim() || (provider === 'ollama' && !model)" />
           </template>
         </AssistantInput>
-        <label class="consent"><input v-model="consent" type="checkbox" :disabled="busy"> I agree to send search questions, recent questions, and candidate job titles to {{ provider === 'ollama' ? 'the configured Ollama server' : 'configured cloud AI providers' }} until I uncheck this or leave the page.</label>
+        <label class="consent"><input v-model="consent" type="checkbox" :disabled="busy"> I agree to send search questions, recent questions, candidate job titles, and candidate listing details (titles, companies, locations, work details, extracted skills) to {{ provider === 'ollama' ? 'the configured Ollama server' : 'configured cloud AI providers' }} until I uncheck this or leave the page.</label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="busy" role="status">Searching…</p>
         <div class="actions">

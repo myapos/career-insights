@@ -34,6 +34,7 @@ ADRs capture consequential decisions and their trade-offs. Proposed records are 
 | [0026](0026-phase-6-company-research-workflow.md) | Accepted | Use isolated bounded LangGraph state with explicit external-action approvals |
 | [0029](0029-shared-ai-preference.md) | Proposed | Share an account-scoped AI provider preference without sharing approval |
 | [0031](0031-local-ai-observability.md) | Accepted | Use local opt-in AI observability with a synthetic-only content boundary |
+| [0032](0032-assistant-semantic-intent.md) | Accepted | Preserve semantic intent and filter only on explicit constraints |
 
 ## Template
 

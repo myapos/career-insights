@@ -40,7 +40,7 @@ describe('job assistant panel', () => {
   it('should use the saved Ollama model and approve the local search', async () => {
     useAiPreference().preference.value = { provider: 'ollama', model: 'fixture' }
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', role_search: false, title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       role_matching: null, jobs: [], total: 0, provider: 'ollama', model: 'fixture',
     })
     const host = document.createElement('div')
@@ -74,7 +74,7 @@ describe('job assistant panel', () => {
 
   it('should submit on Enter and preserve Shift+Enter for a newline', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', title_terms: ['python developer', 'software engineer'], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: 'python developer', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       role_matching: { candidate_count: 2, selected_titles: ['senior fullstack engineer'], models: [] },
       jobs: [], total: 0, provider: 'cloudflare_workers_ai',
       model: '@cf/google/gemma-4-26b-a4b-it',
@@ -124,7 +124,7 @@ describe('job assistant panel', () => {
     const post = vi.spyOn(api, 'postJson')
       .mockRejectedValueOnce(new api.ApiError(503, 'Provider unavailable'))
       .mockResolvedValueOnce({
-        filters: { query: '', title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+        filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
         role_matching: null,
         jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
       })
@@ -178,7 +178,7 @@ describe('job assistant panel', () => {
 
   it('should navigate questions at line boundaries without losing a draft', async () => {
     vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
     })
     const host = document.createElement('div')
@@ -235,7 +235,7 @@ describe('job assistant panel', () => {
 
   it('should disclose cloud use and show attributed search results', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', title_terms: ['python developer', 'software engineer'], skill: 'Python', location: '', role_family: '', eligibility: 'Greece', work_policy: 'remote', unsupported: [] },
+      filters: { query: '', role: 'software engineer', skill: 'Python', location: '', eligibility: 'Greece', work_policy: 'remote', provider: '', semantic_intent: '', unsupported: [] },
       role_matching: { candidate_count: 2, selected_titles: ['senior fullstack engineer'], models: [{ provider: 'openrouter', model: 'example:free', fallback_reason: null, cached: true }] },
       jobs: [{ id: '1', title: 'Engineer', company: 'Example', location_text: 'Greece',
         work_policy: 'remote', observed_at: null, display_provider_id: 'Example Feed',
@@ -320,7 +320,7 @@ describe('job assistant panel', () => {
       configurable: true, value() { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) },
     })
     vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', title_terms: [], skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       role_matching: null,
       jobs: [
         { id: 'job-1', title: 'Engineer', company: 'Example', location_text: null,
@@ -397,9 +397,8 @@ describe('job assistant panel', () => {
   it('should show applied role-family and geographic filters accurately', async () => {
     vi.spyOn(api, 'postJson').mockResolvedValue({
       filters: {
-        query: '', title_terms: [], skill: '', location: 'France',
-        role_family: 'family:frontend-engineer', eligibility: 'Greece',
-        work_policy: 'remote', unsupported: ['visa sponsorship'],
+        query: '', role: 'frontend engineer', skill: '', location: 'France', eligibility: 'Greece',
+        work_policy: 'remote', provider: '', semantic_intent: '', unsupported: ['visa sponsorship'],
       },
       role_matching: { candidate_count: 1, selected_titles: ['frontend engineer'], models: [] },
       jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
@@ -423,9 +422,53 @@ describe('job assistant panel', () => {
       expect(host.textContent).toContain('AI-selected job titles')
       expect(host.textContent).toContain('listing location: France')
       expect(host.textContent).toContain('applicant eligibility: Greece')
-      expect(host.textContent).toContain('Could not filter by: visa sponsorship.')
+      expect(host.textContent).toContain('Could not apply: visa sponsorship.')
       expect(host.textContent).toContain('Listing location and applicant eligibility are separate constraints')
       expect(host.textContent).not.toContain('not all search criteria are supported')
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+
+  it('should label AI judgments and insufficient evidence instead of reporting zero matches', async () => {
+    vi.spyOn(api, 'postJson').mockResolvedValue({
+      filters: {
+        query: '', role: '', skill: '', location: '', eligibility: '',
+        work_policy: '', provider: 'jobicy', semantic_intent: 'cares about birdsong', unsupported: [],
+      },
+      semantic_evaluation: {
+        intent: 'cares about birdsong', status: 'insufficient_evidence', candidate_count: 3,
+        match_count: 0, no_match_count: 1, insufficient_count: 2, selected_ids: [], models: [],
+        judgments: [{ id: 'job-1', verdict: 'insufficient_evidence', confidence: 0.4,
+          rationale: 'The listing details do not say.', evidence: [] }],
+      },
+      role_matching: null,
+      jobs: [{ id: 'job-1', title: 'Engineer', company: 'Example', location_text: null,
+        work_policy: 'remote', observed_at: null, display_provider_id: 'jobicy',
+        display_source_url: '', stale: false }],
+      total: 3, provider: 'openrouter', model: 'example:free',
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(JobAssistant)
+    app.mount(host)
+    try {
+      host.querySelector<HTMLButtonElement>('[aria-label="Open job search assistant"]')!.click()
+      await nextTick()
+      expect(host.textContent).toContain('candidate listing details')
+      const question = host.querySelector<HTMLTextAreaElement>('textarea')!
+      question.value = 'Jobs that care about birdsong'
+      question.dispatchEvent(new Event('input', { bubbles: true }))
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Search jobs"]')!.click()
+      await vi.waitFor(() => expect(host.textContent).toContain('3 stored listings met the structured filters'))
+      expect(host.textContent).toContain('Judged by AI, not filtered: cares about birdsong')
+      expect(host.textContent).toContain('2 of 3 could not be judged. This does not mean that none match.')
+      expect(host.textContent).toContain('Insufficient evidence · 40% model confidence')
+      expect(host.textContent).toContain('source: jobicy')
+      expect(host.textContent).not.toContain('0 matching stored listings')
     } finally {
       app.unmount()
       host.remove()

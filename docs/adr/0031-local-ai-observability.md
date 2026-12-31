@@ -27,6 +27,13 @@ as workflow, provider, model, timing, outcome, and failure category. Do not
 send real questions, prompts, responses, job content, research excerpts, CVs,
 candidate data, credentials, or raw provider payloads to Langfuse.
 
+An assistant search groups its model-call traces in one Langfuse trace with a
+summary record: whether it needed semantic judgment, its outcome and fixed
+failure category, model-call count, cache and role-matching flags, evaluation
+status, and candidate and verdict counts. The project owner chose metadata only
+on 2026-12-31; question, intent, and filter text are not exported
+([ADR 0032](0032-assistant-semantic-intent.md)).
+
 Synthetic evaluation input and output may be traced only with a separate
 explicit opt-in; regular workflow input must never be treated as synthetic
 because a global content flag is enabled. Keep application prompt templates in

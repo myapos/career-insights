@@ -2,6 +2,7 @@
 
 import json
 import logging
+from typing import Any
 
 import httpx
 import pytest
@@ -10,6 +11,7 @@ from careersignal.llm_gateway import (
     CLOUDFLARE_MODEL,
     CloudflareSettings,
     GenerationUnavailable,
+    ListingEvaluation,
     OllamaSettings,
     OpenRouterSettings,
     configured_ollama,
@@ -81,10 +83,8 @@ def test_ollama_discovery_and_tool_calls_use_only_configured_server() -> None:
         assert body["stream"] is False
         assert "tool_choice" not in body
         name = body["tools"][0]["function"]["name"]
-        arguments = (
-            {"role_search": False, "skill": "Python"}
-            if name == "search_jobs"
-            else {"selected": [0]}
+        arguments: dict[str, object] = (
+            {"skill": "Python"} if name == "search_jobs" else {"selected": [0]}
         )
         return httpx.Response(
             200,
@@ -118,11 +118,10 @@ def test_ollama_discovery_and_tool_calls_use_only_configured_server() -> None:
             )
             assert result.provider == "ollama"
             assert result.model == "fixture"
-            assert json.loads(result.arguments) == (
-                {"role_search": False, "skill": "Python"}
-                if titles is None
-                else {"selected": [0]}
+            expected: dict[str, object] = (
+                {"skill": "Python"} if titles is None else {"selected": [0]}
             )
+            assert json.loads(result.arguments) == expected
     assert len(seen) == 5
 
 
@@ -385,55 +384,23 @@ def test_tool_planning_checks_capability_and_requests_one_tool(
         assert "applicant region" in properties["eligibility"]["description"]
         assert "physical" in properties["location"]["description"].casefold()
         assert "not the employer's" in properties["location"]["description"]
-        assert properties["role_search"]["type"] == "boolean"
-        assert (
-            "specific job title or role family"
-            in (properties["role_search"]["description"])
-        )
-        assert (
-            "not a job title or role family"
-            in (properties["skill"]["description"])
-        )
-        assert (
-            "counting matching listings is supported"
-            in (properties["unsupported"]["description"])
-        )
-        assert (
-            "role_search"
-            in body["tools"][0]["function"]["parameters"]["required"]
-        )
-        assert (
-            "location means the listing's recorded physical location"
-            in (body["messages"][0]["content"])
-        )
-        assert (
-            "Interpret the user's wording semantically"
-            in body["messages"][0]["content"]
-        )
-        assert "Set role_search true" in body["messages"][0]["content"]
-        assert "Python jobs" in body["messages"][0]["content"]
-        assert (
-            "visa sponsorship does not request a role"
-            in (body["messages"][0]["content"])
-        )
-        assert "frontend engineering jobs" in body["messages"][0]["content"]
-        assert (
-            "never carry over prior skills, role families, locations"
-            in body["messages"][0]["content"]
-        )
-        assert (
-            "Do not put counting or 'how many' in unsupported"
-            in (body["messages"][0]["content"])
-        )
+        assert set(properties) == {
+            "query",
+            "role",
+            "skill",
+            "location",
+            "eligibility",
+            "work_policy",
+            "provider",
+            "semantic_intent",
+            "unsupported",
+        }
+        assert properties["semantic_intent"]["type"] == "string"
+        assert "enum" not in properties["semantic_intent"]
         assert body["messages"][-1] == {
             "role": "user",
             "content": "I want to work from Greece to Spain. Find remote jobs",
         }
-        assert (
-            "Employer-country filtering is unsupported"
-            in body["messages"][0]["content"]
-        )
-        assert "jobs listed in France" in body["messages"][0]["content"]
         return httpx.Response(
             200,
             json={
@@ -966,6 +933,68 @@ def test_cloudflare_title_matching_sends_only_candidates_with_consent() -> (
         )
     assert result.arguments == '{"selected":[0]}'
     assert len(requests) == 1
+
+
+def test_should_send_bounded_listing_judgment_request_with_consent() -> None:
+    requests: list[dict[str, object]] = []
+    listings: list[dict[str, object]] = [{"id": 0, "title": "engineer"}]
+    arguments = json.dumps({"judgments": "x" * 5000})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "model": CLOUDFLARE_MODEL,
+                "choices": [
+                    {
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "judge_listings",
+                                        "arguments": arguments,
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ],
+            },
+        )
+
+    settings = OpenRouterSettings("", "", cloud_enabled=False)
+    cloudflare = CloudflareSettings(
+        "account", "token", free_plan_confirmed=True
+    )
+    evaluation = ListingEvaluation("cares about birdsong", listings)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(GenerationUnavailable, match="requires consent"):
+            plan_job_search(
+                settings,
+                ["jobs near birdsong"],
+                client=client,
+                cloudflare_settings=cloudflare,
+                evaluation=evaluation,
+            )
+        assert requests == []
+        result = plan_job_search(
+            settings,
+            ["jobs near birdsong"],
+            client=client,
+            cloudflare_settings=cloudflare,
+            cloud_approved=True,
+            evaluation=evaluation,
+        )
+
+    assert result.arguments == arguments
+    messages: Any = requests[0]["messages"]
+    assert messages[1] == {"role": "user", "content": "jobs near birdsong"}
+    assert json.loads(messages[-1]["content"]) == {
+        "semantic_intent": "cares about birdsong",
+        "listings": listings,
+    }
 
 
 def test_title_matching_rejects_truncated_tool_result() -> None:

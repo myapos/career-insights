@@ -49,8 +49,8 @@ export function useJobAssistant() {
         .slice(0, 5)
         .reverse()
       const providerOptions = provider.value === 'ollama'
-        ? { provider: 'ollama', model: model.value, local_approved: true, cloud_approved: false }
-        : { cloud_approved: true, title_cloud_approved: true }
+        ? { provider: 'ollama', model: model.value, local_approved: true, cloud_approved: false, listing_sharing_approved: true }
+        : { cloud_approved: true, title_cloud_approved: true, listing_sharing_approved: true }
       const result = await postJson<SearchResponse>('/assistant/search', {
         questions, ...providerOptions,
       }, { 'Idempotency-Key': crypto.randomUUID() })
@@ -61,7 +61,7 @@ export function useJobAssistant() {
       retryAvailable.value = reason instanceof TypeError ||
         (reason instanceof ApiError && (
           reason.status >= 500 ||
-          (reason.status === 409 && reason.message === 'Job titles changed during matching; try again.')
+          (reason.status === 409 && reason.message === 'Job listings changed during matching; try again.')
         ))
     } finally {
       busy.value = false

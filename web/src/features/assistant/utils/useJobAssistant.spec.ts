@@ -15,7 +15,7 @@ describe('job assistant', () => {
 
   it('should use the shared Ollama preference and require fresh local consent', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       jobs: [], total: 0, provider: 'ollama', model: 'fixture',
     })
     const state = useJobAssistant()
@@ -29,7 +29,7 @@ describe('job assistant', () => {
     await state.search()
     expect(post).toHaveBeenCalledWith('/assistant/search', {
       questions: ['Python jobs'], provider: 'ollama', model: 'fixture',
-      local_approved: true, cloud_approved: false,
+      local_approved: true, cloud_approved: false, listing_sharing_approved: true,
     }, { 'Idempotency-Key': expect.any(String) })
     useAiPreference().preference.value = { provider: 'cloud', model: '' }
     expect(state.consent.value).toBe(false)
@@ -37,7 +37,7 @@ describe('job assistant', () => {
 
   it('should require consent and send recent questions with an idempotency key', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', skill: 'Python', location: '', role_family: '', eligibility: '', work_policy: 'remote', unsupported: [] },
+      filters: { query: '', role: '', skill: 'Python', location: '', eligibility: '', work_policy: 'remote', provider: '', semantic_intent: '', unsupported: [] },
       jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
     })
     const state = useJobAssistant()
@@ -50,6 +50,7 @@ describe('job assistant', () => {
       questions: ['Remote Python jobs'],
       cloud_approved: true,
       title_cloud_approved: true,
+      listing_sharing_approved: true,
     }, { 'Idempotency-Key': expect.any(String) })
     expect(state.consent.value).toBe(true)
     expect(state.turns.value).toHaveLength(1)
@@ -59,6 +60,7 @@ describe('job assistant', () => {
       questions: ['Remote Python jobs', 'In Greece?'],
       cloud_approved: true,
       title_cloud_approved: true,
+      listing_sharing_approved: true,
     })
     state.clear()
     expect(state.turns.value).toEqual([])
@@ -74,7 +76,7 @@ describe('job assistant', () => {
     const post = vi.spyOn(api, 'postJson')
       .mockRejectedValueOnce(new api.ApiError(503, 'Provider unavailable'))
       .mockResolvedValueOnce({
-        filters: { query: '', skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+        filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
         jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
       })
     const state = useJobAssistant()
@@ -110,7 +112,7 @@ describe('job assistant', () => {
 
   it('should offer retry for candidate changes and network failures', async () => {
     vi.spyOn(api, 'postJson')
-      .mockRejectedValueOnce(new api.ApiError(409, 'Job titles changed during matching; try again.'))
+      .mockRejectedValueOnce(new api.ApiError(409, 'Job listings changed during matching; try again.'))
       .mockRejectedValueOnce(new api.ApiError(500, 'Request failed'))
       .mockRejectedValueOnce(new TypeError('Network request failed'))
     const state = useJobAssistant()
@@ -127,7 +129,7 @@ describe('job assistant', () => {
 
   it('should send only the five most recent distinct questions', async () => {
     const post = vi.spyOn(api, 'postJson').mockResolvedValue({
-      filters: { query: '', skill: '', location: '', role_family: '', eligibility: '', work_policy: '', unsupported: [] },
+      filters: { query: '', role: '', skill: '', location: '', eligibility: '', work_policy: '', provider: '', semantic_intent: '', unsupported: [] },
       jobs: [], total: 0, provider: 'openrouter', model: 'example:free',
     })
     const state = useJobAssistant()
@@ -149,6 +151,7 @@ describe('job assistant', () => {
       ],
       cloud_approved: true,
       title_cloud_approved: true,
+      listing_sharing_approved: true,
     })
 
     for (const question of ['Second', 'Third', 'Fourth', 'Fifth', 'Sixth']) {
@@ -159,6 +162,7 @@ describe('job assistant', () => {
       questions: ['Second', 'Third', 'Fourth', 'Fifth', 'Sixth'],
       cloud_approved: true,
       title_cloud_approved: true,
+      listing_sharing_approved: true,
     })
   })
 })

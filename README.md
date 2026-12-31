@@ -189,11 +189,12 @@ falls back to cloud. Signed-out users use cloud; signing out keeps the saved
 preference for your next sign-in, while deleting the profile removes it.
 Open the **Job assistant**
 in the bottom corner and approve
-sending questions and job titles to that server. Alternatively, select cloud
+sending questions, job titles, and listing details to that server. Alternatively, select cloud
 and check the cloud AI consent box to send each submitted question, up to
-four previous questions, and candidate stored
-job titles to configured cloud providers for interpretation. Titles may contain
-identifying information. CareerInsights may route a request to another
+four previous questions, candidate stored job titles, and, for requests that
+need judgment, candidate listing details (titles, companies, locations, work
+details, and extracted skill labels) to configured cloud providers. These may
+contain identifying information. CareerInsights may route a request to another
 configured provider when needed; the provider and model used appear with the
 results. Consent remains checked until you uncheck it or leave the page; it is
 not saved. Do not enter CV content, contact details, or other personal
@@ -209,16 +210,37 @@ the data sent to the configured provider. Research source approvals remain separ
 drafts require a signed-in, reviewed profile. See the
 [Ollama setup guide](docs/api-setup.md#ollama).
 
-The model first proposes filters from the question context. For a role search,
-the API sends only candidate job titles (not other job fields) in batches to
-the selected model. The API validates selected identifiers and applies exact
-selected-title filters locally. Candidate profiles and CVs are not sent.
-Up to 200 distinct titles are processed, normally in one batch; unusually long
-titles may require more batches. Broader role searches return an error asking
-for narrower filters rather than an incomplete count. Validated filter plans
+The model first separates the question into two parts. **Structured filters**
+are things you clearly asked for that stored listings record: company,
+location, eligibility, work policy, source, a required tracked skill, and a
+role. The database applies them exactly. Everything else is **semantic intent**:
+your own wording, which is never turned into a filter. For example, "frontend
+engineer jobs related with AI" retrieves frontend engineer candidates and asks
+the model to judge AI relevance, whereas "frontend jobs requiring React" also
+filters on the React skill. See
+[ADR 0032](docs/adr/0032-assistant-semantic-intent.md).
+
+For a role search, the API sends the role and candidate job titles in batches
+to the selected model, validates the selected identifiers, and applies exact
+selected-title filters locally.
+Up to 2,000 distinct titles are processed, 200 per batch, one batch after
+another; unusually long titles may require more batches. Broader role searches
+return an error asking for narrower filters rather than an incomplete count.
+
+For semantic intent, the model judges every listing that passed the structured
+filters as a match, not a match, or **insufficient evidence**, with confidence,
+a short reason, and the listing fields it used. Full descriptions are not
+stored, so insufficient evidence is common and does not mean a listing fails
+your request. Jobicy listings supply title, company, location, work details,
+and extracted skill labels; Remote OK and Jooble listings supply the title
+only. At most 200 listings are judged, in batches of 20; a broader request asks
+you to narrow it. Judgments are shown separately from listing data and are not
+stored or cached. Candidate profiles and CVs are not sent.
+
+Validated filter plans
 and title selections are cached separately in API process memory for up to
 15 minutes. Filter plans require identical question context and provider
-configuration; title selections also require an identical title batch. The UI
+configuration; title selections require an identical role and title batch. The UI
 marks cached interpretations and selections with their original attribution.
 The API still checks consent and queries current job data on every search.
 Restarting the API clears both caches; clearing the conversation does not.
@@ -237,29 +259,34 @@ handles request checks and maps stage errors to HTTP responses.
 1. **Check the request.** The API requires consent for the selected provider,
    a permitted origin, and a new idempotency key.
 2. **Interpret the question.** The API reuses an eligible filter plan or asks
-   the model to propose filters and whether the question requests a role
-   (`role_search`). The API validates the proposal.
+   the model to propose structured filters, a role, and semantic intent. The
+   API validates the proposal. A proposed skill that is not tracked becomes
+   semantic intent.
 3. **Find and select titles, if needed.** For a role search with title consent,
-   the API retrieves distinct candidate titles using the non-role filters.
+   the API retrieves distinct candidate titles using the structured filters.
    For each batch it reuses a matching cached selection or asks the model to
    select IDs from that batch. The API validates the IDs. No candidate titles
-   means no title-matching model call. Without role intent, this step is
-   skipped.
-4. **Query current jobs.** For a role search, the API combines selected
-   titles and rechecks that the candidates have not changed. It then counts
-   and fetches current jobs using the selected titles and other filters. A
-   changed candidate list causes a retry error rather than a partial result.
-5. **Return one response.** The frontend receives the filters, selected titles,
-   model attribution, current count, and up to ten matching listings.
+   means no title-matching model call. Without a role, this step is skipped.
+4. **Judge semantic intent, if any.** With listing-sharing consent, the model
+   judges each hard-filtered candidate. The API validates IDs, confidence, and
+   evidence references; malformed output fails the whole search.
+5. **Query current jobs.** The API counts and fetches jobs with the structured
+   filters and selected titles, and rechecks that the candidates have not
+   changed. A change causes a retry error rather than a partial result.
+6. **Return one response.** The frontend receives the filters, selected titles,
+   judgments, model attribution, count, and up to ten listings. With semantic
+   intent the count covers the structured filters; matched, not matched, and
+   insufficient-evidence counts are reported separately.
 
-Role intent is determined by the model, not a fixed keyword rule. For example:
+The model decides what each part of a question means; there are no keyword
+rules. For example:
 
-| Question | Likely role search? | Interpretation |
+| Question | Likely structured filters | Likely semantic intent |
 |---|---|---|
-| "Find React developer jobs in Sweden" | Yes | A specific role is requested. |
-| "Show remote product manager jobs" | Yes | A specific role is requested. |
-| "Show remote jobs in Sweden" | No | The request has no specific role. |
-| "Find jobs at Acme" | No | The request names a company, not a role. |
+| "Find React developer jobs in Sweden" | role, location or eligibility | none |
+| "Show me frontend jobs requiring React" | role, skill | none |
+| "Frontend engineer jobs related with AI" | role | relevance to AI |
+| "Jobs at Acme with a calm on-call culture" | company | calm on-call culture |
 
 These are illustrative, not guaranteed model outputs. Country wording may be
 interpreted as listing location or applicant eligibility; check the displayed
@@ -277,7 +304,7 @@ produce this candidate batch, numbered within that batch:
 | 2 | Senior Fullstack Engineer |
 
 The model might select IDs 1 and 2. The title-selection cache remembers those
-validated IDs and the model attribution for that exact question context,
+validated IDs and the model attribution for that exact role,
 batch, and provider configuration. It does not cache the job listings or
 count. The choice is illustrative: AI selections can include or omit relevant
 titles.
@@ -291,7 +318,8 @@ titles.
   each changed title batch misses and is classified again. Unchanged batches
   can still hit.
 - **Question history changes:** Even if the latest question looks identical,
-  a different question context changes both cache keys. The UI sends up to five
+  a different question context changes the filter-plan cache key; title
+  selections are reused if the role and batch are unchanged. The UI sends up to five
   recent distinct questions; it also sends a new idempotency key per search.
 
 Each cache entry expires 15 minutes after it is stored, and can be evicted
@@ -332,28 +360,28 @@ flowchart LR
     Gateway -->|Tool arguments and provider/model| Search
     Search -->|Validated non-role filters| DB[(Local PostgreSQL)]
     DB -->|Candidate job titles| Search
-    Search -->|Look up context, title batch and configuration| TitleCache
+    Search -->|Look up role, title batch and configuration| TitleCache
     TitleCache -->|Hit: validated IDs and attribution| Search
     Search -.->|Store validated title selection| TitleCache
-    Search -->|Title cache miss: consented candidate titles| Gateway
+    Search -->|Title cache miss: role and candidate titles| Gateway
     Gateway -->|Selected title IDs| Search
-    Search -->|Exact selected-title filters| DB
-    DB -->|Matching listings and count| Search
+    Search -->|Structured and selected-title filters| DB
+    DB -->|Matching jobs, evidence and count| Search
+    Search -->|Semantic intent: questions and sanitized listings| Gateway
+    Gateway -->|Listing judgments| Search
     Search -->|Search result| API
-    API -->|Applied filters, results, provider and model| UI
+    API -->|Filters, results, judgments, provider and model| UI
 ```
 
-The model interprets free-form questions into typed filters for company,
-skill, role intent, listing location, applicant eligibility, and work policy.
-For role intent, it selects among candidate titles rather than relying on
+For role intent, the model selects among candidate titles rather than relying on
 literal title variants. The assistant shows the selected titles and models;
-AI role matching may include or miss relevant titles. Other filters, including
-skill, apply to every selected title. Listing location is the location recorded for a job;
+AI role matching may include or miss relevant titles. Structured filters,
+including a required skill, apply to every selected title. Listing location is the location recorded for a job;
 applicant eligibility is an exact provider-reported region. Those constraints
 are independent, and broader regions or listings with unknown eligibility are
-excluded when eligibility is selected. Employer-country or target-market
-filtering is not currently supported; the assistant should report it rather
-than treat it as a listing location. Check the displayed filters and any
+excluded when eligibility is selected. Requests search cannot evaluate at all,
+such as performing actions or changing result order, are reported as
+unsupported. Check the displayed filters, semantic intent, and any
 unsupported criteria before interpreting the results.
 CareerInsights applies them to locally stored listings and displays the total,
 up to ten jobs, provider attribution, and original links. This does not refresh
@@ -427,7 +455,7 @@ Requests fail safely if neither configured provider can serve the search;
 regular job search remains available. The API supports a dry run and requires
 a unique idempotency key; duplicate keys are rejected in memory for 15
 minutes within one API process. If a search fails because of a server/provider
-error, network failure, or titles changing during matching, the assistant
+error, network failure, or listings changing during matching, the assistant
 keeps the question and offers an explicit **Retry search** action. It does not
 retry automatically; each attempt has a fresh idempotency key. Client errors
 such as invalid input or missing consent do not offer retry.
