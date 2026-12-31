@@ -171,9 +171,30 @@ available. Its core application workflow must remain usable without a model.
 - Saved jobs and application status history.
 - Kanban application pipeline, status history, response tracking, and response/success analytics.
 - Create, review, save, and version evidence-grounded cover-letter, CV-tailoring, and email drafts with attachments; optionally reuse Phase 6 assistance without requiring a model for the core workflow.
+- Extend company-research chat so follow-up questions can propose additional web searches when existing evidence is insufficient. Require approval of each exact query and source, preserve the conversation, and cite dated evidence while distinguishing supported, conflicting, and unverified claims. Keep candidate information out of search queries and retrieved content ephemeral and untrusted; do not extend web access to other assistants.
 - n8n schedules for ingestion, recurring company monitoring, personalized alerts, weekly reports, notifications, email integrations, and follow-up reminders through stable APIs; exported workflows remain version controlled.
 - Approval-gated, idempotent email or other external integrations with dry-run defaults.
 - User settings for notification preferences, schedules, watchlists, provider/model configuration (including ingestion page budgets), privacy/fallback policy, and data retention.
+
+### Tailored CV workflow
+
+- Extend local CV import beyond skill suggestions to extract experience,
+  education, achievements, and skills for candidate review and correction.
+  Save a reviewed master CV locally for signed-in candidates; retaining the
+  original upload is not required.
+- For a selected job, compare available listing requirements with reviewed
+  master CV evidence. Highlight relevant material and disclose missing or
+  unclear evidence. Let the candidate reorder, omit, and edit content in a
+  separate job-specific version without changing the master CV or inventing
+  experience, qualifications, or achievements.
+- Review, save, version, and delete tailored CVs, and export approved versions
+  as PDF and DOCX using an editable template. Preserving the imported
+  document's original formatting is not required.
+- Keep manual tailoring usable without a model. Optional AI wording must use
+  reviewed evidence; cloud processing requires separate explicit approval.
+  Decide and document retention, deletion, and access controls before
+  persisting expanded CV data. Test factual grounding and privacy with
+  fictional candidate and job data.
 
 **Exit gate:** duplicate execution tests, approval audit trail, and simulated failure recovery pass.
 
