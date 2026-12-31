@@ -153,14 +153,17 @@ assistant requests; selection never replaces per-capability consent. See
 [ADR 0029](adr/0029-shared-ai-preference.md).
 
 On a filter-plan cache miss, the assistant sends question context and the typed
-filter schema to the model.
-For role searches with explicit title consent, it additionally sends bounded
-batches of candidate job-title text; no other job fields or candidate profiles
-are sent. The model's title selections are untrusted and may be inaccurate.
-The API validates identifiers and PostgreSQL filters and counts the exact
-selected titles. Batches contain up to 200 titles and 12,000 bytes of title
-text; validated selections can be reused for 15 minutes from bounded local
-process memory when the exact context, batch, and provider configuration match.
+filter schema to the model. The plan separates explicit structured constraints,
+which PostgreSQL applies, from an opaque semantic intent that is never turned
+into SQL ([ADR 0032](adr/0032-assistant-semantic-intent.md)).
+For role searches with explicit title consent, it additionally sends the role
+and bounded batches of candidate job-title text. The model's title selections
+are untrusted and may be inaccurate. The API validates identifiers and
+PostgreSQL filters and counts the exact selected titles. Batches contain up to
+200 titles and 12,000 bytes of title text, and a search matches at most 2,000
+distinct titles; validated selections can be reused
+for 15 minutes from bounded local process memory when the role, batch, and
+provider configuration match.
 Validated filter plans are also cached for 15 minutes by exact question context
 and provider configuration. Both caches are process-local, each bounded to 64
 entries, and use keyed digests rather than raw questions as keys. Plan values
@@ -177,12 +180,16 @@ the local count and results queries and return a single response to the UI.
 Per-batch provider/model/cache attribution accompanies the aggregate titles;
 provider errors fail the search instead of producing partial results.
 
-The order is: validate the request; obtain and validate a filter plan; for
-model-detected role intent, retrieve candidates and select titles batch by batch;
-recheck candidates; then count and fetch current jobs. A non-role search skips
-candidate retrieval and title selection. An empty candidate list produces no
-title-selection model call. The [assistant examples](../README.md#search-order)
-illustrate role intent, cache hits, and invalidation; model decisions remain
+The order is: validate the request; obtain and validate a filter plan; for a
+requested role, retrieve candidates and select titles batch by batch; then,
+without semantic intent, recheck candidates and count and fetch current jobs.
+With semantic intent, read at most 200 hard-filtered distinct canonical jobs,
+have the model judge every one in batches of 20 from bounded, sanitized
+evidence, validate the judgments, and recheck that the listings are unchanged.
+This needs separate listing-sharing consent. Judgments are not cached or
+stored. A request without a role skips title selection, and an empty candidate
+list produces no model call. The [assistant examples](../README.md#search-order)
+illustrate cache hits and invalidation; model decisions remain
 probabilistic. The [search stages](../src/careersignal/assistant_search.py)
 are callable independently of FastAPI with injected gateway and read-only
 database functions; [cache handling](../src/careersignal/assistant_cache.py)
@@ -231,16 +238,16 @@ sequenceDiagram
         Search->>Search: Validate the proposal
         Search->>PlanCache: Store validated plan and attribution
     end
-    opt Role search with title consent
-        Search->>DB: Find bounded candidate titles using non-role filters
+    opt Requested role with title consent
+        Search->>DB: Find bounded candidate titles using structured filters
         DB-->>Search: Distinct candidate job titles
         loop Each title batch, sequentially
-            Search->>TitleCache: Look up context, batch and configuration
+            Search->>TitleCache: Look up role, batch and configuration
             alt Exact unexpired title cache hit
                 TitleCache-->>Search: Validated IDs and original attribution
             else Title cache miss
                 TitleCache-->>Search: Miss
-                Search->>Gateway: Question context and candidate title batch
+                Search->>Gateway: Role and candidate title batch
                 Gateway-->>Search: Selected title IDs and provider/model metadata
                 Search->>Search: Validate selected IDs
                 Search->>TitleCache: Store validated IDs and attribution
@@ -248,14 +255,26 @@ sequenceDiagram
             Note over PlanCache,TitleCache: Separate in-memory caches; 15-minute TTL each
         end
         Search->>Search: Aggregate selected titles across batches
-        Search->>DB: Recheck candidate titles
-        DB-->>Search: Current candidate titles
     end
-    Search->>DB: Count and fetch using selected titles and other filters
-    DB-->>Search: Matching stored listings and count
+    alt Semantic intent with listing-sharing consent
+        Search->>DB: Read at most 200 distinct jobs using structured filters
+        DB-->>Search: Listing evidence
+        loop Each batch of 20, sequentially
+            Search->>Gateway: Questions, intent and sanitized numbered listings
+            Gateway-->>Search: Verdicts, confidence, rationale and evidence fields
+            Search->>Search: Validate IDs, confidence and evidence
+        end
+        Search->>DB: Recheck listings
+    else No semantic intent
+        opt Requested role
+            Search->>DB: Recheck candidate titles
+        end
+        Search->>DB: Count and fetch using selected titles and other filters
+        DB-->>Search: Matching stored listings and count
+    end
     Search-->>API: Search result or typed stage error
-    API-->>UI: Applied filters, results, unsupported criteria, attribution
-    UI-->>User: Display filters, results, and provider/model
+    API-->>UI: Filters, results, separate AI judgments, attribution
+    UI-->>User: Display filters, results, judgments, and provider/model
 ```
 
 The assistant-search routing order is:

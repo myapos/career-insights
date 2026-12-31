@@ -269,13 +269,16 @@ def _current_jobs(
     limit: int = 100,
     offset: int = 0,
     filters: JobFilters = JobFilters(),
+    include_skills: bool = False,
 ) -> list[dict[str, object]]:
     with connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute(
             _RANKED_CURRENT_JOBS
             + _SKILL_MATCHES
+            + sql.SQL("SELECT ")
+            + sql.SQL("description_skills, " if include_skills else "")
             + sql.SQL("""
-            SELECT id, title, company, observations, stale, display_source_id,
+            id, title, company, observations, stale, display_source_id,
                    display_provider_id, display_source_url,
                    normalization_version, location_text, eligibility_text,
                    work_policy,
@@ -317,6 +320,15 @@ def current_jobs(
         limit=limit,
         offset=offset,
         filters=filters if filters is not None else JobFilters(search=search),
+    )
+
+
+def current_job_evidence(
+    connection: Database, filters: JobFilters, *, limit: int
+) -> list[dict[str, object]]:
+    """Return distinct jobs with the selected observation's skill labels."""
+    return _current_jobs(
+        connection, limit=limit, filters=filters, include_skills=True
     )
 
 

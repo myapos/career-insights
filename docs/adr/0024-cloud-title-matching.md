@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-25
 
+[ADR 0032](0032-assistant-semantic-intent.md) amends what title selection
+receives and which listing fields semantic evaluation may send.
+
 ## Context
 
 Literal title alternatives miss relevant titles when a model omits a variant.
@@ -17,7 +20,9 @@ titles come from the current local listings after non-role filters are applied.
 Do not send other job fields, candidate profiles, or CVs. Job titles themselves
 may contain identifying information and are untrusted provider data.
 
-Bound a search to 200 distinct titles. Send up to 200 titles per batch, with
+Bound a search to 2,000 distinct titles (raised from 200 on 2026-12-31 at the
+project owner's request, because the stored listings had 1,769 and every role
+search without another filter failed). Send up to 200 titles per batch, with
 at most 12,000 UTF-8 bytes of title text in each batch. If the search bound is
 exceeded, ask the user to narrow the search rather than report a partial count.
 The model selects only supplied title identifiers; validate every identifier

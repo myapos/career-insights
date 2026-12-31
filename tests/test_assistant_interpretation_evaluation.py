@@ -67,4 +67,13 @@ def test_model_interprets_search_filters(
     record_property("model", result.model)
     record_property("fallback_reason", result.fallback_reason or "")
     actual = AssistantSearchFilters.model_validate_json(result.arguments)
-    assert actual.model_dump() == case.expected.model_dump()
+    assert comparable(actual) == comparable(case.expected)
+
+
+def comparable(filters: AssistantSearchFilters) -> dict[str, object]:
+    """Free text varies by model, so only its presence is compared."""
+    return {
+        **filters.model_dump(),
+        "role": bool(filters.role),
+        "semantic_intent": bool(filters.semantic_intent),
+    }

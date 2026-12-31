@@ -24,6 +24,55 @@ import httpx
 
 _Mode = Literal["off", "real", "synthetic"]
 _mode: ContextVar[_Mode] = ContextVar("model_call_trace_mode", default="off")
+_SEARCH_TRACE_NAME = "job_search"
+_SEARCH_COUNTS = (
+    "candidate_count",
+    "match_count",
+    "no_match_count",
+    "insufficient_count",
+)
+
+
+class SearchTrace:
+    """Collect text-free facts about one assistant search."""
+
+    def __init__(self) -> None:
+        self.trace_id = uuid4().hex
+        self.span_id = uuid4().hex[:16]
+        self.model_calls = 0
+        self.metadata: dict[str, str] = {"search_type": "unknown"}
+
+    def planned(self, semantic: bool) -> None:
+        self.metadata["search_type"] = "semantic" if semantic else "structured"
+
+    def completed(self, result: Mapping[str, object]) -> None:
+        """Copy only statuses, flags, and counts; never result text."""
+        self.metadata["role_matching"] = str(
+            result.get("role_matching") is not None
+        ).lower()
+        self.metadata["planning_cached"] = str(
+            result.get("planning_cached") is True
+        ).lower()
+        evaluation = result.get("semantic_evaluation")
+        if not isinstance(evaluation, Mapping):
+            return
+        status = evaluation.get("status")
+        if status in {
+            "matched",
+            "no_match",
+            "insufficient_evidence",
+            "no_candidates",
+        }:
+            self.metadata["evaluation_status"] = str(status)
+        for name in _SEARCH_COUNTS:
+            value = evaluation.get(name)
+            if type(value) is int and value >= 0:
+                self.metadata[name] = str(value)
+
+
+_search: ContextVar[SearchTrace | None] = ContextVar(
+    "assistant_search_trace", default=None
+)
 _logger = logging.getLogger("careersignal.ai_observability")
 _warning_lock = threading.Lock()
 _last_warning_at: float | None = None
@@ -113,6 +162,7 @@ def _emit_model_call_trace(
     workflow: Literal[
         "assistant_search",
         "title_selection",
+        "listing_evaluation",
         "company_research",
         "cover_letter",
     ],
@@ -134,7 +184,6 @@ def _emit_model_call_trace(
     settings = local_langfuse_settings(os.environ)
     if settings is None:
         return
-    base_url, public, secret = settings
     safe_provider = (
         provider
         if provider in {"ollama", "openrouter", "cloudflare_workers_ai"}
@@ -149,9 +198,6 @@ def _emit_model_call_trace(
         "langfuse.observation.metadata.fallback": str(fallback).lower(),
         "langfuse.observation.metadata.source": mode,
     }
-    revision = os.getenv("CAREERSIGNAL_CODE_REVISION", "")
-    if re.fullmatch(r"[0-9a-f]{40}", revision):
-        attributes["langfuse.version"] = revision
     if usage:
         safe_usage = {
             key: value
@@ -192,10 +238,29 @@ def _emit_model_call_trace(
                         attributes[f"langfuse.observation.{name}"] = encoded
                 except (TypeError, ValueError):
                     pass
+    search = _search.get()
+    ids = {"traceId": uuid4().hex, "spanId": uuid4().hex[:16]}
+    if search is not None:
+        attributes["langfuse.trace.name"] = _SEARCH_TRACE_NAME
+        ids["traceId"] = search.trace_id
+        ids["parentSpanId"] = search.span_id
+    _post_span(settings, workflow, ids, started_ns, attributes)
+
+
+def _post_span(
+    settings: tuple[str, str, str],
+    name: str,
+    ids: Mapping[str, str],
+    started_ns: int,
+    attributes: dict[str, str],
+) -> None:
+    base_url, public, secret = settings
+    revision = os.getenv("CAREERSIGNAL_CODE_REVISION", "")
+    if re.fullmatch(r"[0-9a-f]{40}", revision):
+        attributes["langfuse.version"] = revision
     span = {
-        "traceId": uuid4().hex,
-        "spanId": uuid4().hex[:16],
-        "name": workflow,
+        **ids,
+        "name": name,
         "kind": 1,
         "startTimeUnixNano": str(started_ns),
         "endTimeUnixNano": str(time.time_ns()),
@@ -225,6 +290,7 @@ def emit_model_call_trace(
     workflow: Literal[
         "assistant_search",
         "title_selection",
+        "listing_evaluation",
         "company_research",
         "cover_letter",
     ],
@@ -240,6 +306,9 @@ def emit_model_call_trace(
     synthetic_output: object = None,
 ) -> None:
     """Never let instrumentation failures change the underlying operation."""
+    search = _search.get()
+    if search is not None:
+        search.model_calls += 1
     try:
         _emit_model_call_trace(
             workflow=workflow,
@@ -260,3 +329,63 @@ def emit_model_call_trace(
         _warn_export_failure("transport_error")
     except Exception:
         _warn_export_failure("internal_error")
+
+
+def _emit_search_trace(
+    search: SearchTrace, started_ns: int, failure: str | None
+) -> None:
+    mode = _mode.get()
+    if mode == "off":
+        return
+    settings = local_langfuse_settings(os.environ)
+    if settings is None:
+        return
+    metadata = {
+        **search.metadata,
+        "source": mode,
+        "model_calls": str(search.model_calls),
+        "outcome": "success" if failure is None else "error",
+    }
+    if failure is not None:
+        metadata["failure_category"] = failure
+    attributes = {
+        "langfuse.observation.type": "span",
+        "langfuse.trace.name": _SEARCH_TRACE_NAME,
+        **{
+            f"langfuse.observation.metadata.{key}": value
+            for key, value in metadata.items()
+        },
+    }
+    _post_span(
+        settings,
+        _SEARCH_TRACE_NAME,
+        {"traceId": search.trace_id, "spanId": search.span_id},
+        started_ns,
+        attributes,
+    )
+
+
+@contextmanager
+def search_trace(
+    failure_categories: Mapping[type[Exception], str],
+) -> Iterator[SearchTrace]:
+    """Group one search's model calls under a metadata-only summary."""
+    search = SearchTrace()
+    token = _search.set(search)
+    started = time.time_ns()
+    failure: str | None = None
+    try:
+        yield search
+    except Exception as error:
+        failure = failure_categories.get(type(error), "other")
+        raise
+    finally:
+        _search.reset(token)
+        try:
+            _emit_search_trace(search, started, failure)
+        except httpx.HTTPStatusError:
+            _warn_export_failure("http_error")
+        except httpx.HTTPError:
+            _warn_export_failure("transport_error")
+        except Exception:
+            _warn_export_failure("internal_error")

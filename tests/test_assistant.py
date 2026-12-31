@@ -20,6 +20,7 @@ from careersignal import api, assistant_cache, assistant_search, read_models
 from careersignal.llm_gateway import (
     CloudflareSettings,
     GenerationUnavailable,
+    ListingEvaluation,
     OllamaSettings,
     OpenRouterSettings,
     ToolResult,
@@ -67,9 +68,7 @@ def test_should_search_when_tracing_cannot_load_auth_configuration(
     monkeypatch.setattr(
         api,
         "plan_job_search",
-        lambda *_args, **_kwargs: ToolResult(
-            '{"role_search":false}', "fixture"
-        ),
+        lambda *_args, **_kwargs: ToolResult("{}", "fixture"),
     )
     result = api.assistant_search(
         api.AssistantSearchRequest(questions=["jobs"], cloud_approved=True),
@@ -93,7 +92,7 @@ def test_search_uses_validated_filters_and_prevents_replay(
         api,
         "plan_job_search",
         lambda *_args, **_kwargs: ToolResult(
-            '{"role_search":false,"skill":"Python","work_policy":"remote"}',
+            '{"skill":"Python","work_policy":"remote"}',
             "example:free",
         ),
     )
@@ -147,9 +146,7 @@ def test_ollama_search_requires_local_approval_and_never_requires_cloud(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         captured.append(kwargs["ollama_settings"])
         assert kwargs["cloud_approved"] is False
-        return ToolResult(
-            '{"role_search":false}', "fixture", provider="ollama"
-        )
+        return ToolResult("{}", "fixture", provider="ollama")
 
     monkeypatch.setattr(api, "plan_job_search", planner)
     with pytest.raises(ValidationError):
@@ -180,7 +177,7 @@ def test_ollama_search_validates_tool_results_and_matches_titles() -> None:
         body = json.loads(request.content)
         tool = body["tools"][0]["function"]["name"]
         arguments: dict[str, object] = (
-            {"role_search": True}
+            {"role": "engineering"}
             if tool == "search_jobs"
             else {"selected": [0]}
         )
@@ -208,6 +205,7 @@ def test_ollama_search_validates_tool_results_and_matches_titles() -> None:
         candidate_titles=lambda *_args, **_kwargs: ["engineer", "designer"],
         count_jobs=count,
         current_jobs=lambda *_args, **_kwargs: [],
+        job_evidence=lambda *_args, **_kwargs: [],
         plan=plan_job_search,
     )
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -239,8 +237,8 @@ def test_ollama_search_validates_tool_results_and_matches_titles() -> None:
     }
 
 
-@pytest.mark.parametrize("role_search", [False, True])
-def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
+@pytest.mark.parametrize("role", ["", "engineer"])
+def test_search_stages_run_in_order_without_fastapi(role: str) -> None:
     events: list[str] = []
 
     def database() -> Iterator[Any]:
@@ -255,12 +253,11 @@ def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
         cloud_approved: bool = False,
         titles: list[str] | None = None,
         ollama_settings: OllamaSettings | None = None,
+        evaluation: ListingEvaluation | None = None,
     ) -> ToolResult:
         if titles is None:
             events.append("interpret")
-            return ToolResult(
-                json.dumps({"role_search": role_search}), "example:free"
-            )
+            return ToolResult(json.dumps({"role": role}), "example:free")
         events.append("select titles")
         return ToolResult('{"selected":[0]}', "example:free")
 
@@ -272,9 +269,7 @@ def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
 
     def count(_database: Any, filters: JobFilters) -> int:
         events.append("count")
-        assert filters.selected_titles == (
-            ["engineer"] if role_search else None
-        )
+        assert filters.selected_titles == (["engineer"] if role else None)
         return 1
 
     def jobs(
@@ -293,6 +288,7 @@ def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
         candidate_titles=candidates,
         count_jobs=count,
         current_jobs=jobs,
+        job_evidence=lambda *_args, **_kwargs: [],
         plan=planner,
     )
     with httpx.Client() as client:
@@ -308,7 +304,7 @@ def test_search_stages_run_in_order_without_fastapi(role_search: bool) -> None:
 
     assert events == (
         ["interpret", "read titles", "select titles", "read titles"]
-        if role_search
+        if role
         else ["interpret"]
     ) + ["count", "fetch"]
     assert result["total"] == 1
@@ -328,6 +324,7 @@ def test_extracted_title_selection_requires_consent() -> None:
         cloud_approved: bool = False,
         titles: list[str] | None = None,
         ollama_settings: OllamaSettings | None = None,
+        evaluation: ListingEvaluation | None = None,
     ) -> ToolResult:
         raise AssertionError("Model must not be called without consent")
 
@@ -336,6 +333,7 @@ def test_extracted_title_selection_requires_consent() -> None:
         candidate_titles=read_models.candidate_job_titles,
         count_jobs=read_models.count_current_jobs,
         current_jobs=read_models.current_jobs,
+        job_evidence=read_models.current_job_evidence,
         plan=planner,
     )
     with httpx.Client() as client:
@@ -348,13 +346,15 @@ def test_extracted_title_selection_requires_consent() -> None:
             client=client,
         )
         with pytest.raises(assistant_search.TitleConsentRequired):
-            assistant_search.select_titles(["engineer"], context, dependencies)
+            assistant_search.select_titles(
+                ["engineer"], "engineer", context, dependencies
+            )
         without_cloud = replace(context, cloud_approved=False)
         with pytest.raises(assistant_search.CloudConsentRequired):
             assistant_search.interpret_filters(without_cloud, dependencies)
         with pytest.raises(assistant_search.CloudConsentRequired):
             assistant_search.select_titles(
-                ["engineer"], without_cloud, dependencies
+                ["engineer"], "engineer", without_cloud, dependencies
             )
 
 
@@ -374,7 +374,7 @@ def test_plan_cache_reuses_validated_plan_but_reads_current_results(
     ) -> ToolResult:
         calls.append(questions)
         return ToolResult(
-            '{"role_search":false,"skill":"Python"}',
+            '{"skill":"Python"}',
             "example:free",
             fallback_reason="backup",
         )
@@ -425,7 +425,7 @@ def test_plan_cache_reuses_validated_plan_but_reads_current_results(
 
 @pytest.mark.parametrize(
     "arguments",
-    ['{"role_search":"yes"}', '{"role_search":false,"title_terms":["x"]}'],
+    ['{"role":true}', '{"title_terms":["x"]}'],
 )
 def test_invalid_filter_plans_are_not_cached(
     monkeypatch: pytest.MonkeyPatch, arguments: str
@@ -481,8 +481,7 @@ def test_search_keeps_applicant_eligibility_separate_from_location(
         api,
         "plan_job_search",
         lambda *_args, **_kwargs: ToolResult(
-            '{"role_search":false,"skill":"Python","eligibility":"Greece",'
-            '"work_policy":"remote"}',
+            '{"skill":"Python","eligibility":"Greece","work_policy":"remote"}',
             "example:free",
         ),
     )
@@ -509,13 +508,13 @@ def test_search_keeps_applicant_eligibility_separate_from_location(
     assert captured[0].location == ""
     assert result["filters"] == {
         "query": "",
-        "role_search": False,
-        "title_terms": [],
+        "role": "",
         "skill": "Python",
         "location": "",
-        "role_family": "",
         "eligibility": "Greece",
         "work_policy": "remote",
+        "provider": "",
+        "semantic_intent": "",
         "unsupported": [],
     }
 
@@ -531,7 +530,7 @@ def test_search_matches_candidate_titles_with_consent(
         if "titles" in kwargs:
             return ToolResult('{"selected":[0]}', "example:free")
         return ToolResult(
-            '{"role_search":true,"skill":"Python","eligibility":"USA",'
+            '{"role":"developer","skill":"Python","eligibility":"USA",'
             '"work_policy":"remote"}',
             "example:free",
         )
@@ -606,7 +605,7 @@ def test_title_matching_fails_explicitly(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         title_calls.append(kwargs.get("titles"))
         if "titles" not in kwargs:
-            return ToolResult('{"role_search":true}', "example:free")
+            return ToolResult('{"role":"engineer"}', "example:free")
         selections = {
             "invalid_id": '{"selected":[1]}',
             "duplicate_id": '{"selected":[0,0]}',
@@ -621,7 +620,7 @@ def test_title_matching_fails_explicitly(
         nonlocal reads
         reads += 1
         if mode == "too_many":
-            return [f"title {index}" for index in range(201)]
+            return [f"title {index}" for index in range(2001)]
         if mode == "changed" and reads > 1:
             return ["new title"]
         return ["fullstack engineer"]
@@ -647,6 +646,50 @@ def test_title_matching_fails_explicitly(
         assert title_calls == [None]
 
 
+def test_should_match_and_recheck_titles_beyond_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
+    candidates = [f"engineer {index:04}" for index in range(1769)]
+    batch_sizes: list[int] = []
+    applied: list[JobFilters] = []
+
+    def planner(*_args: object, **kwargs: object) -> ToolResult:
+        batch = kwargs.get("titles")
+        if batch is None:
+            return ToolResult('{"role":"engineer"}', "example:free")
+        assert isinstance(batch, list)
+        batch_sizes.append(len(batch))
+        return ToolResult('{"selected":[0]}', "example:free")
+
+    def count(_database: object, filters: JobFilters) -> int:
+        applied.append(filters)
+        return 9
+
+    monkeypatch.setattr(api, "plan_job_search", planner)
+    monkeypatch.setattr(
+        api,
+        "candidate_job_titles",
+        lambda *_args, limit, **_kwargs: candidates[:limit],
+    )
+    monkeypatch.setattr(api, "read_database", lambda: iter([object()]))
+    monkeypatch.setattr(api, "count_current_jobs", count)
+    monkeypatch.setattr(api, "current_jobs", lambda *_a, **_kw: [])
+
+    api.assistant_search(
+        api.AssistantSearchRequest(
+            questions=["engineer jobs"],
+            cloud_approved=True,
+            title_cloud_approved=True,
+        ),
+        request(),
+        uuid4(),
+    )
+
+    assert batch_sizes == [200] * 8 + [169]
+    assert applied[0].selected_titles == candidates[::200]
+
+
 def test_title_matching_accepts_200_selected_titles_in_one_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -657,7 +700,7 @@ def test_title_matching_accepts_200_selected_titles_in_one_batch(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         batch = kwargs.get("titles")
         if batch is None:
-            return ToolResult('{"role_search":true}', "example:free")
+            return ToolResult('{"role":"engineer"}', "example:free")
         assert isinstance(batch, list)
         batches.append(batch)
         return ToolResult(
@@ -724,7 +767,7 @@ def test_title_cache_reuses_only_exact_inputs_and_expires(
         batch = kwargs.get("titles")
         if batch is None:
             plan_calls.append(True)
-            return ToolResult('{"role_search":true}', "example:free")
+            return ToolResult('{"role":"engineer"}', "example:free")
         assert isinstance(batch, list)
         calls.append(batch)
         return ToolResult(
@@ -779,10 +822,10 @@ def test_title_cache_reuses_only_exact_inputs_and_expires(
     assert len(plan_calls) == 2
     monkeypatch.setenv("CAREERSIGNAL_OPENROUTER_MODEL", "other:free")
     search(["engineer jobs"])
-    assert len(calls) == 4
+    assert len(calls) == 3
     clock.monotonic = lambda: 1000.0
     search(["engineer jobs"])
-    assert len(calls) == 5
+    assert len(calls) == 4
 
 
 def test_invalid_title_selection_is_not_cached(
@@ -794,7 +837,7 @@ def test_invalid_title_selection_is_not_cached(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         nonlocal calls
         if "titles" not in kwargs:
-            return ToolResult('{"role_search":true}', "example:free")
+            return ToolResult('{"role":"engineer"}', "example:free")
         calls += 1
         return ToolResult('{"selected":[1]}', "example:free")
 
@@ -844,7 +887,7 @@ def test_cached_titles_are_rechecked_before_counting(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         nonlocal calls
         if "titles" not in kwargs:
-            return ToolResult('{"role_search":true}', "example:free")
+            return ToolResult('{"role":"engineer"}', "example:free")
         calls += 1
         return ToolResult('{"selected":[0]}', "example:free")
 
@@ -948,16 +991,7 @@ def test_search_requires_separate_title_consent(
 ) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
     arguments = json.dumps(
-        {
-            "query": "",
-            "role_search": True,
-            "skill": "",
-            "location": "",
-            "role_family": "family:frontend-engineer",
-            "eligibility": "",
-            "work_policy": "remote",
-            "unsupported": [],
-        }
+        {"role": "frontend engineer", "work_policy": "remote"}
     )
     monkeypatch.setattr(
         api,
@@ -983,14 +1017,10 @@ def test_search_preserves_distinct_listing_location_and_eligibility(
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
     arguments = json.dumps(
         {
-            "query": "",
-            "role_search": False,
             "skill": "Python",
             "location": "France",
-            "role_family": "",
             "eligibility": "Greece",
             "work_policy": "remote",
-            "unsupported": [],
         }
     )
     monkeypatch.setattr(
@@ -1031,20 +1061,15 @@ def test_search_preserves_distinct_listing_location_and_eligibility(
     assert result["filters"]["eligibility"] == "Greece"
 
 
-def test_search_does_not_treat_employer_country_as_listing_location(
+def test_search_does_not_report_unsupported_criteria_as_a_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
     arguments = json.dumps(
         {
-            "query": "",
-            "role_search": False,
-            "skill": "",
-            "location": "",
-            "role_family": "",
             "eligibility": "Greece",
             "work_policy": "remote",
-            "unsupported": ["employer country: Spain"],
+            "unsupported": ["sort by employer prestige"],
         }
     )
     monkeypatch.setattr(
@@ -1081,7 +1106,7 @@ def test_search_does_not_treat_employer_country_as_listing_location(
     assert captured[0].eligibility == "Greece"
     assert captured[0].work_policy == "remote"
     assert isinstance(result["filters"], dict)
-    assert result["filters"]["unsupported"] == ["employer country: Spain"]
+    assert result["filters"]["unsupported"] == ["sort by employer prestige"]
     assert result["total"] == 7
 
 
@@ -1092,27 +1117,16 @@ def test_search_does_not_treat_employer_country_as_listing_location(
             ["Find remote Python jobs at Acme in Spain"],
             {
                 "query": "Acme",
-                "role_search": False,
                 "skill": "Python",
                 "location": "Spain",
-                "role_family": "",
                 "eligibility": "Spain",
                 "work_policy": "remote",
-                "unsupported": [],
+                "provider": "jobicy",
             },
         ),
         (
             ["Find remote Python jobs in France"],
-            {
-                "query": "",
-                "role_search": False,
-                "skill": "Python",
-                "location": "",
-                "role_family": "",
-                "eligibility": "",
-                "work_policy": "remote",
-                "unsupported": [],
-            },
+            {"skill": "Python", "work_policy": "remote"},
         ),
     ],
 )
@@ -1160,12 +1174,11 @@ def test_search_does_not_rewrite_model_filters(
     assert planned_questions == [questions]
     assert captured[0] == JobFilters(
         company_query=expected.query,
-        title_terms=expected.title_terms,
         skill=expected.skill,
-        role_family=expected.role_family,
         location=expected.location,
         eligibility=expected.eligibility,
         work_policy=expected.work_policy,
+        provider=expected.provider,
     )
     assert isinstance(result["filters"], dict)
     assert result["filters"] == expected.model_dump()
@@ -1183,7 +1196,7 @@ def test_search_passes_explicit_cloudflare_consent_and_configuration(
     def planner(*_args: object, **kwargs: object) -> ToolResult:
         captured.append(kwargs)
         return ToolResult(
-            '{"role_search":false}',
+            "{}",
             "@cf/google/gemma-4-26b-a4b-it",
             provider="cloudflare_workers_ai",
         )
@@ -1215,26 +1228,23 @@ def test_search_passes_explicit_cloudflare_consent_and_configuration(
 @pytest.mark.parametrize("value", ["Greece\x00", "x" * 121])
 def test_search_rejects_invalid_eligibility(value: str) -> None:
     with pytest.raises(ValidationError):
-        assistant_search.AssistantSearchFilters(
-            role_search=False, eligibility=value
-        )
-
-
-def test_search_rejects_unsupported_role_family() -> None:
-    with pytest.raises(ValidationError):
-        assistant_search.AssistantSearchFilters.model_validate(
-            {"role_search": True, "role_family": "family:frontend"}
-        )
+        assistant_search.AssistantSearchFilters(eligibility=value)
 
 
 @pytest.mark.parametrize(
-    "values", [[""], ["   "], ["bad\x00title"], ["x" * 81], ["x"] * 6]
+    "arguments",
+    [
+        {"role_family": "family:frontend-engineer"},
+        {"provider": "another-board"},
+        {"semantic_intent": "bad\x00intent"},
+        {"semantic_intent": "x" * 601},
+    ],
 )
-def test_search_rejects_invalid_title_alternatives(values: list[str]) -> None:
+def test_should_reject_out_of_contract_plan(
+    arguments: dict[str, object],
+) -> None:
     with pytest.raises(ValidationError):
-        assistant_search.AssistantSearchFilters(
-            role_search=True, title_terms=values
-        )
+        assistant_search.AssistantSearchFilters.model_validate(arguments)
 
 
 def test_search_requires_origin_consent_and_supports_dry_run(
@@ -1318,3 +1328,453 @@ def test_search_exposes_only_safe_provider_errors(
         api.assistant_search(payload, request(), uuid4())
     assert expected in str(error.value.detail)
     assert "secret provider body" not in str(error.value.detail)
+
+
+def listing(title: str, **fields: object) -> dict[str, object]:
+    return {
+        "id": uuid4(),
+        "title": title,
+        "company": "Example Co",
+        "display_provider_id": "jobicy",
+        "location_text": "Athens",
+        "eligibility_text": "Greece",
+        "work_policy": "remote",
+        "seniority": "unknown",
+        "employment_type": "",
+        "description_skills": ["React"],
+        **fields,
+    }
+
+
+class SemanticHarness:
+    """Run the real route and stages with synthetic rows and a fake model."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        plan: dict[str, object],
+        rows: list[dict[str, object]],
+    ) -> None:
+        self.plan = plan
+        self.rows = rows
+        self.filters: list[JobFilters] = []
+        self.evaluations: list[ListingEvaluation] = []
+        self.questions: list[list[str]] = []
+        self.verdict = "match"
+        self.raw_judgments: str | None = None
+        self.failure: Exception | None = None
+        monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
+        monkeypatch.setattr(api, "read_database", lambda: iter([object()]))
+        monkeypatch.setattr(api, "plan_job_search", self.model)
+        monkeypatch.setattr(api, "current_job_evidence", self.evidence)
+        monkeypatch.setattr(api, "count_current_jobs", self.count)
+        monkeypatch.setattr(api, "current_jobs", lambda *_a, **_kw: [])
+        monkeypatch.setattr(
+            api,
+            "candidate_job_titles",
+            lambda *_a, **_kw: ["frontend engineer"],
+        )
+
+    def model(
+        self, _settings: object, questions: list[str], **kwargs: object
+    ) -> ToolResult:
+        if "titles" in kwargs:
+            return ToolResult('{"selected":[0]}', "example:free")
+        evaluation = kwargs.get("evaluation")
+        if evaluation is None:
+            return ToolResult(json.dumps(self.plan), "example:free")
+        assert isinstance(evaluation, ListingEvaluation)
+        self.evaluations.append(evaluation)
+        self.questions.append(questions)
+        if self.failure:
+            raise self.failure
+        if self.raw_judgments is not None:
+            return ToolResult(self.raw_judgments, "example:free")
+        unknown = self.verdict == "insufficient_evidence"
+        return ToolResult(
+            json.dumps(
+                {
+                    "judgments": [
+                        {
+                            "id": item["id"],
+                            "verdict": self.verdict,
+                            "confidence": 0.5,
+                            "rationale": "Synthetic judgment.",
+                            "evidence": [] if unknown else ["title"],
+                        }
+                        for item in evaluation.listings
+                    ]
+                }
+            ),
+            "example:free",
+        )
+
+    def evidence(
+        self, _database: object, filters: JobFilters, *, limit: int
+    ) -> list[dict[str, object]]:
+        self.filters.append(filters)
+        return [dict(row) for row in self.rows[:limit]]
+
+    def count(self, _database: object, filters: JobFilters) -> int:
+        self.filters.append(filters)
+        return len(self.rows)
+
+    def search(
+        self, question: str = "jobs", *, share_listings: bool = True
+    ) -> dict[str, Any]:
+        return api.assistant_search(
+            api.AssistantSearchRequest(
+                questions=[question],
+                cloud_approved=True,
+                title_cloud_approved=True,
+                listing_sharing_approved=share_listings,
+            ),
+            request(),
+            uuid4(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        (
+            "Show me frontend engineer jobs related with AI",
+            "related with AI",
+        ),
+        (
+            "Which front-end engineering openings involve artificial "
+            "intelligence work?",
+            "the work involves artificial intelligence",
+        ),
+        (
+            "frontend engineer roles at places that care about birdsong",
+            "the employer cares about birdsong",
+        ),
+    ],
+)
+def test_should_judge_semantic_intent_without_filtering_on_it(
+    monkeypatch: pytest.MonkeyPatch, question: str, intent: str
+) -> None:
+    rows = [listing("frontend engineer")]
+    harness = SemanticHarness(
+        monkeypatch,
+        {"role": "frontend engineer", "semantic_intent": intent},
+        rows,
+    )
+
+    result = harness.search(question)
+
+    assert harness.filters[0] == JobFilters(
+        selected_titles=["frontend engineer"]
+    )
+    assert harness.questions == [[question]]
+    assert harness.evaluations[0].intent == intent
+    assert result["semantic_evaluation"]["status"] == "matched"
+    assert result["semantic_evaluation"]["selected_ids"] == [
+        str(rows[0]["id"])
+    ]
+    assert result["jobs"] == [
+        {k: v for k, v in rows[0].items() if k != "description_skills"}
+    ]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_should_trace_semantic_search_outcome_without_any_text(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    monkeypatch.setenv("CAREERSIGNAL_LANGFUSE_ENABLED", "true")
+    monkeypatch.setenv(
+        "CAREERSIGNAL_LANGFUSE_BASE_URL", "http://127.0.0.1:3000"
+    )
+    monkeypatch.setenv("CAREERSIGNAL_LANGFUSE_PUBLIC_KEY", "public")
+    monkeypatch.setenv("CAREERSIGNAL_LANGFUSE_SECRET_KEY", "secret")
+    monkeypatch.setattr(api, "trace_session_eligible", lambda *_args: True)
+    exported: list[dict[str, Any]] = []
+
+    def post(_client: object, url: str, **kwargs: Any) -> httpx.Response:
+        exported.append(kwargs["json"])
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "private birdsong intent"},
+        [listing("private listing title")],
+    )
+    if fails:
+        harness.raw_judgments = "private model output"
+        with pytest.raises(HTTPException):
+            harness.search("private question")
+    else:
+        harness.search("private question")
+
+    # The fake model bypasses per-call export, leaving only the summary.
+    [body] = exported
+    span = body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    metadata = {
+        item["key"].removeprefix("langfuse.observation.metadata."): item[
+            "value"
+        ]["stringValue"]
+        for item in span["attributes"]
+    }
+    assert metadata["search_type"] == "semantic"
+    assert metadata["outcome"] == ("error" if fails else "success")
+    assert metadata.get("failure_category") == (
+        "invalid_response" if fails else None
+    )
+    assert metadata.get("match_count") == (None if fails else "1")
+    assert "private" not in json.dumps(exported)
+
+
+def test_should_apply_required_skill_without_semantic_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"role": "frontend", "skill": "react"},
+        [listing("frontend engineer")],
+    )
+
+    result = harness.search(
+        "Show me frontend jobs requiring React", share_listings=False
+    )
+
+    assert harness.filters[0].skill == "React"
+    assert harness.evaluations == []
+    assert result["semantic_evaluation"] is None
+
+
+def test_should_judge_an_untracked_skill_instead_of_filtering_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"skill": "Basket weaving"},
+        [listing("engineer")],
+    )
+
+    result = harness.search("jobs requiring basket weaving")
+
+    assert harness.filters[0].skill == ""
+    assert result["semantic_evaluation"]["intent"] == (
+        "Required skill: Basket weaving"
+    )
+
+
+def test_should_apply_explicit_constraints_before_semantic_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {
+            "query": "Example Co",
+            "location": "Athens",
+            "eligibility": "Greece",
+            "work_policy": "hybrid",
+            "provider": "jobicy",
+            "semantic_intent": "calm culture",
+        },
+        [listing("engineer")],
+    )
+
+    harness.search()
+
+    assert harness.filters[0] == JobFilters(
+        company_query="Example Co",
+        location="Athens",
+        eligibility="Greece",
+        work_policy="hybrid",
+        provider="jobicy",
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "verdict", "status", "calls"),
+    [
+        (2, "insufficient_evidence", "insufficient_evidence", 1),
+        (2, "no_match", "no_match", 1),
+        (0, "match", "no_candidates", 0),
+    ],
+)
+def test_should_report_evidence_state_without_a_false_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: int,
+    verdict: str,
+    status: str,
+    calls: int,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer") for _ in range(rows)],
+    )
+    harness.verdict = verdict
+
+    result = harness.search()
+
+    evaluation = result["semantic_evaluation"]
+    assert evaluation["status"] == status
+    assert evaluation["match_count"] == 0
+    assert result["total"] == rows
+    assert len(result["jobs"]) == (
+        rows if verdict == "insufficient_evidence" else 0
+    )
+    assert len(harness.evaluations) == calls
+
+
+def test_should_evaluate_every_candidate_in_bounded_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [listing(f"engineer {index}") for index in range(45)]
+    harness = SemanticHarness(
+        monkeypatch, {"semantic_intent": "quiet office"}, rows
+    )
+
+    result = harness.search()
+
+    assert [len(e.listings) for e in harness.evaluations] == [20, 20, 5]
+    assert result["semantic_evaluation"]["match_count"] == 45
+    assert result["total"] == 45
+    assert len(result["jobs"]) == 10
+
+
+def test_should_bound_and_sanitize_listing_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [
+            listing("engineer\x00\n" + "x" * 400),
+            listing("engineer", display_provider_id="remote-ok"),
+        ],
+    )
+
+    harness.search()
+
+    full, title_only = harness.evaluations[0].listings
+    assert full["title"] == ("engineer " + "x" * 400)[:300]
+    assert set(full) == {
+        "id",
+        "title",
+        "company",
+        "location",
+        "work_policy",
+        "eligibility",
+        "skills",
+    }
+    assert title_only == {"id": 1, "title": "engineer"}
+
+
+def judgment(**changes: object) -> dict[str, object]:
+    return {
+        "id": 0,
+        "verdict": "match",
+        "confidence": 0.9,
+        "rationale": "Synthetic judgment.",
+        "evidence": ["title"],
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "not json",
+        json.dumps({"judgments": []}),
+        json.dumps({"judgments": [judgment(id=7)]}),
+        json.dumps({"judgments": [judgment(), judgment()]}),
+        json.dumps({"judgments": [judgment(confidence=1.5)]}),
+        json.dumps({"judgments": [judgment(verdict="maybe")]}),
+        json.dumps({"judgments": [judgment(evidence=[])]}),
+        json.dumps({"judgments": [judgment(evidence=["seniority"])]}),
+        json.dumps({"judgments": [judgment(title="Overwritten")]}),
+    ],
+)
+def test_should_reject_invalid_listing_judgments(
+    monkeypatch: pytest.MonkeyPatch, arguments: str
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer")],
+    )
+    harness.raw_judgments = arguments
+
+    with pytest.raises(HTTPException) as error:
+        harness.search()
+
+    assert error.value.status_code == 503
+
+
+def test_should_require_consent_before_reading_or_sharing_listings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer")],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        harness.search(share_listings=False)
+
+    assert error.value.status_code == 403
+    assert harness.filters == []
+    assert harness.evaluations == []
+
+
+def test_should_hide_provider_details_when_evaluation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer")],
+    )
+    harness.failure = GenerationUnavailable("secret provider body")
+
+    with pytest.raises(HTTPException) as error:
+        harness.search()
+
+    assert error.value.status_code == 503
+    assert "secret" not in str(error.value.detail)
+
+
+def test_should_reject_too_many_listings_before_any_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer") for _ in range(201)],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        harness.search()
+
+    assert error.value.status_code == 422
+    assert harness.evaluations == []
+
+
+def test_should_reject_judgments_when_listings_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "quiet office"},
+        [listing("engineer")],
+    )
+
+    def model(*args: Any, **kwargs: Any) -> ToolResult:
+        result = harness.model(*args, **kwargs)
+        if "evaluation" in kwargs:
+            harness.rows = [listing("replacement")]
+        return result
+
+    monkeypatch.setattr(api, "plan_job_search", model)
+
+    with pytest.raises(HTTPException) as error:
+        harness.search()
+
+    assert error.value.status_code == 409

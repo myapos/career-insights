@@ -39,15 +39,18 @@ from pydantic import (
 )
 from starlette.middleware.sessions import SessionMiddleware
 
-from careersignal.ai_observability import authenticated_trace
+from careersignal.ai_observability import authenticated_trace, search_trace
 from careersignal.assistant_search import (
+    EVALUATION_LIMIT,
     CandidateTitlesChanged,
     CloudConsentRequired,
     InvalidCandidateTitle,
     InvalidModelResponse,
+    ListingConsentRequired,
     SearchContext,
     SearchDependencies,
     TitleConsentRequired,
+    TooManyListings,
     TooManyTitles,
     search_jobs,
 )
@@ -118,6 +121,7 @@ from careersignal.read_models import (
     count_current_jobs,
     current_career_guidance,
     current_career_roles,
+    current_job_evidence,
     current_jobs,
     current_skill_investment,
     current_skill_matches,
@@ -1096,6 +1100,7 @@ class AssistantSearchRequest(BaseModel):
     questions: list[str] = Field(min_length=1, max_length=5)
     cloud_approved: bool
     title_cloud_approved: bool = False
+    listing_sharing_approved: bool = False
     provider: Literal["cloud", "ollama"] = "cloud"
     local_approved: bool = False
     model: str = Field(default="", max_length=200)
@@ -1181,6 +1186,19 @@ def assistant_ollama_models(
         raise HTTPException(503, str(error)) from None
 
 
+_search_failure_categories: dict[type[Exception], str] = {
+    CloudConsentRequired: "consent",
+    TitleConsentRequired: "consent",
+    ListingConsentRequired: "consent",
+    TooManyListings: "too_many_listings",
+    TooManyTitles: "too_many_titles",
+    InvalidCandidateTitle: "invalid_title",
+    CandidateTitlesChanged: "listings_changed",
+    GenerationUnavailable: "provider_unavailable",
+    InvalidModelResponse: "invalid_response",
+}
+
+
 @app.post("/api/v1/assistant/search")
 def assistant_search(
     payload: AssistantSearchRequest,
@@ -1249,15 +1267,17 @@ def assistant_search(
                     request, configured_google_auth, read_database
                 )
             ),
+            search_trace(_search_failure_categories) as trace,
             httpx.Client(
                 follow_redirects=False, trust_env=ollama is None
             ) as client,
         ):
-            return search_jobs(
+            result = search_jobs(
                 SearchContext(
                     questions=payload.questions,
                     cloud_approved=payload.cloud_approved,
                     title_cloud_approved=payload.title_cloud_approved,
+                    listing_sharing_approved=payload.listing_sharing_approved,
                     settings=settings,
                     cloudflare=cloudflare_settings,
                     client=client,
@@ -1268,15 +1288,30 @@ def assistant_search(
                     candidate_titles=candidate_job_titles,
                     count_jobs=count_current_jobs,
                     current_jobs=current_jobs,
+                    job_evidence=current_job_evidence,
                     plan=plan_job_search,
+                    planned=trace.planned,
                 ),
             )
+            trace.completed(result)
+            return result
     except TitleConsentRequired:
         raise HTTPException(
             403, "Cloud job-title matching requires consent."
         ) from None
+    except ListingConsentRequired:
+        raise HTTPException(
+            403, "Sharing listing details for matching requires consent."
+        ) from None
     except CloudConsentRequired:
         raise HTTPException(403, "Cloud AI requires consent.") from None
+    except TooManyListings:
+        raise HTTPException(
+            422,
+            f"Too many candidate listings to evaluate (limit "
+            f"{EVALUATION_LIMIT}); add a role, location, or other "
+            "structured filter.",
+        ) from None
     except TooManyTitles:
         raise HTTPException(
             422,
@@ -1291,7 +1326,7 @@ def assistant_search(
         ) from None
     except CandidateTitlesChanged:
         raise HTTPException(
-            409, "Job titles changed during matching; try again."
+            409, "Job listings changed during matching; try again."
         ) from None
     except GenerationUnavailable as error:
         detail = str(error)

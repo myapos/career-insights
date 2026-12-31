@@ -5,14 +5,10 @@
       "How many remote jobs exist for USA for Python developers and software engineers?"
     ],
     "expected": {
-      "query": "",
-      "role_search": true,
+      "role": "developers and software engineers",
       "skill": "Python",
-      "location": "",
-      "role_family": "",
       "eligibility": "USA",
-      "work_policy": "remote",
-      "unsupported": []
+      "work_policy": "remote"
     }
   },
   {
@@ -22,14 +18,10 @@
       "How many remote jobs exist for USA for React developers and software engineers?"
     ],
     "expected": {
-      "query": "",
-      "role_search": true,
+      "role": "developers and software engineers",
       "skill": "React",
-      "location": "",
-      "role_family": "",
       "eligibility": "USA",
-      "work_policy": "remote",
-      "unsupported": []
+      "work_policy": "remote"
     }
   },
   {
@@ -40,28 +32,18 @@
       "How many remote jobs exist for Sweden for React developers and software engineers?"
     ],
     "expected": {
-      "query": "",
-      "role_search": true,
+      "role": "developers and software engineers",
       "skill": "React",
-      "location": "",
-      "role_family": "",
       "eligibility": "Sweden",
-      "work_policy": "remote",
-      "unsupported": []
+      "work_policy": "remote"
     }
   },
   {
     "id": "frontend-engineering",
     "questions": ["Find remote frontend engineering jobs."],
     "expected": {
-      "query": "",
-      "role_search": true,
-      "skill": "",
-      "location": "",
-      "role_family": "",
-      "eligibility": "",
-      "work_policy": "remote",
-      "unsupported": []
+      "role": "frontend engineering",
+      "work_policy": "remote"
     }
   },
   {
@@ -70,28 +52,28 @@
       "Find remote Python jobs for employers based in France. Can I work from Greece? Explain your decisions."
     ],
     "expected": {
-      "query": "",
-      "role_search": false,
       "skill": "Python",
-      "location": "",
-      "role_family": "",
       "eligibility": "Greece",
       "work_policy": "remote",
-      "unsupported": ["employer country: France"]
+      "semantic_intent": "the employer is based in France"
+    }
+  },
+  {
+    "id": "filters-cover-the-whole-request",
+    "questions": ["Find remote Python jobs in USA"],
+    "expected": {
+      "skill": "Python",
+      "eligibility": "USA",
+      "work_policy": "remote"
     }
   },
   {
     "id": "remote-country-means-eligibility",
     "questions": ["Find remote Python jobs in Spain."],
     "expected": {
-      "query": "",
-      "role_search": false,
       "skill": "Python",
-      "location": "",
-      "role_family": "",
       "eligibility": "Spain",
-      "work_policy": "remote",
-      "unsupported": []
+      "work_policy": "remote"
     }
   },
   {
@@ -100,14 +82,9 @@
       "I want to work remotely from Greece for an employer based in Spain. Find jobs."
     ],
     "expected": {
-      "query": "",
-      "role_search": false,
-      "skill": "",
-      "location": "",
-      "role_family": "",
       "eligibility": "Greece",
       "work_policy": "remote",
-      "unsupported": ["employer country: Spain"]
+      "semantic_intent": "the employer is based in Spain"
     }
   },
   {
@@ -116,30 +93,19 @@
       "Show me Python openings where I can split my week between home and an office."
     ],
     "expected": {
-      "query": "",
-      "role_search": false,
       "skill": "Python",
-      "location": "",
-      "role_family": "",
-      "eligibility": "",
-      "work_policy": "hybrid",
-      "unsupported": []
+      "work_policy": "hybrid"
     }
   },
   {
-    "id": "unsupported-sponsorship-filter",
+    "id": "sponsorship-is-semantic",
     "questions": [
       "Find remote Python roles that provide visa sponsorship."
     ],
     "expected": {
-      "query": "",
-      "role_search": false,
       "skill": "Python",
-      "location": "",
-      "role_family": "",
-      "eligibility": "",
       "work_policy": "remote",
-      "unsupported": ["visa sponsorship"]
+      "semantic_intent": "provides visa sponsorship"
     }
   },
   {
@@ -149,14 +115,36 @@
       "Would someone working from Greece be eligible?"
     ],
     "expected": {
-      "query": "",
-      "role_search": false,
       "skill": "Python",
       "location": "France",
-      "role_family": "",
       "eligibility": "Greece",
-      "work_policy": "remote",
-      "unsupported": []
+      "work_policy": "remote"
+    }
+  },
+  {
+    "id": "related-subject-is-not-a-filter",
+    "questions": ["Show me frontend engineer jobs related with AI"],
+    "expected": {
+      "role": "frontend engineer",
+      "semantic_intent": "related with AI"
+    }
+  },
+  {
+    "id": "related-subject-rephrased",
+    "questions": [
+      "Which front-end engineering openings involve artificial intelligence work?"
+    ],
+    "expected": {
+      "role": "front-end engineering",
+      "semantic_intent": "the work involves artificial intelligence"
+    }
+  },
+  {
+    "id": "required-skill-is-a-filter",
+    "questions": ["Show me frontend jobs requiring React"],
+    "expected": {
+      "role": "frontend",
+      "skill": "React"
     }
   }
 ]

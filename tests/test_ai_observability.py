@@ -11,6 +11,7 @@ from careersignal.ai_observability import (
     authenticated_trace,
     emit_model_call_trace,
     local_langfuse_settings,
+    search_trace,
     synthetic_evaluation_trace,
 )
 
@@ -298,6 +299,42 @@ def test_should_log_http_export_failure_once_without_sensitive_content(
     assert "private-response" not in caplog.text
     assert "secret-key" not in caplog.text
     assert "private-test-input" not in caplog.text
+
+
+def test_should_group_model_calls_under_one_search_summary(
+    tracing_environment: None,
+) -> None:
+    with patch("httpx.Client.post") as post, authenticated_trace(True):
+        with search_trace({}) as search:
+            _emit()
+            _emit()
+            search.planned(False)
+        _emit()
+
+    spans = [
+        call.kwargs["json"]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        for call in post.call_args_list
+    ]
+    first, second, summary, outside = spans
+    assert first["traceId"] == second["traceId"] == summary["traceId"]
+    assert first["parentSpanId"] == second["parentSpanId"] == summary["spanId"]
+    assert "parentSpanId" not in summary
+    assert outside["traceId"] != summary["traceId"]
+    attributes = json.dumps(summary["attributes"])
+    assert '"stringValue": "structured"' in attributes
+    assert {
+        "key": "langfuse.observation.metadata.model_calls",
+        "value": {"stringValue": "2"},
+    } in summary["attributes"]
+
+
+def test_should_not_export_signed_out_search_summaries(
+    tracing_environment: None,
+) -> None:
+    with patch("httpx.Client.post") as post, authenticated_trace(False):
+        with search_trace({}):
+            pass
+    post.assert_not_called()
 
 
 def test_should_report_transport_and_internal_errors_without_exception_text(

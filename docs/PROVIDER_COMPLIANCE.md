@@ -373,6 +373,7 @@ Controls:
 - Require each adapter to declare and test its provider-specific attribution text, branding, and approved link destination; do not enable an adapter when these requirements are unknown.
 - Do not infer that technical public access grants copyright or redistribution rights.
 - Never send provider content onward to another job board.
+- Assistant semantic evaluation sends the model only the evidence allowed per provider ([ADR 0032](adr/0032-assistant-semantic-intent.md)): title, company, location, work details, and extracted skill labels for Jobicy; the title alone for Remote OK and Jooble until their terms are reviewed for wider model use. Descriptions and links are never sent.
 - Detect terms/schema changes and require manual reapproval before resuming a materially changed adapter.
 - Allow immediate disablement and provider-scoped purge without deleting canonical aggregate history that may legally remain.
 - The baseline runs without provider accounts. Operators may create accounts and configure credentials for approved integrations.
