@@ -109,6 +109,66 @@ uv run --env-file .env --no-sync uvicorn careersignal.api:app --host 127.0.0.1 -
 
 Press Ctrl+C in that terminal to stop it.
 
+### Local Python debugging
+
+The recommended workflow is VS Code's Python debugger. Install Microsoft's
+**Python** and **Python Debugger** extensions, then select the workspace
+interpreter at `.venv/bin/python` with **Python: Select Interpreter**.
+
+Create `.vscode/launch.json` with:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CareerInsights API",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "careersignal.api:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "envFile": "${workspaceFolder}/.env",
+      "justMyCode": true
+    }
+  ]
+}
+```
+
+Start the database and web server in terminals:
+
+```sh
+docker compose -p careersignal-smoke up -d --wait db meta studio
+npm --prefix web run dev -- --strictPort
+```
+
+Then select **CareerInsights API** under **Run and Debug** and press `F5`.
+Click beside a line number in `src/careersignal/` to add a breakpoint, trigger
+the action in the browser, and inspect values in the Variables panel or Debug
+Console. For example, the Debug Console accepts `state`,
+`payload.model_dump()`, and `result`.
+
+Do not also run the API through `start-dev.sh`; VS Code is already using port
+8000. The debug configuration intentionally omits Uvicorn `--reload` so
+breakpoints remain stable.
+
+As a terminal-only alternative, start the complete local stack with:
+
+```sh
+./scripts/start-dev.sh --debug-api
+```
+
+Add `breakpoint()` in the API or service code, trigger the action in the web
+app, and use the API terminal to inspect values. Useful `pdb` commands include
+`p`, `pp`, `where`, `up`, `down`, `n`, `s`, and `c`. The debug API does not use
+`--reload`; source changes require restarting the launcher.
+
 **Web:** With the API running, start the web server in another terminal:
 
 ```sh

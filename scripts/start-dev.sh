@@ -4,14 +4,19 @@ set -u
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." || exit 1
 
 usage() {
-  printf 'Usage: %s [--langfuse] [compose-project-name]\n' "$0" >&2
+  printf 'Usage: %s [--debug-api] [--langfuse] [compose-project-name]\n' "$0" >&2
   exit 2
 }
 
 start_langfuse=false
+debug_api=false
 project_name=
 for arg in "$@"; do
   case "$arg" in
+    --debug-api)
+      [[ $debug_api == false ]] || usage
+      debug_api=true
+      ;;
     --langfuse)
       [[ $start_langfuse == false ]] || usage
       start_langfuse=true
@@ -66,14 +71,29 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-printf 'Starting database, API, and web server. Press Ctrl+C to stop the API and web server.\n'
+if [[ $debug_api == true ]]; then
+  printf 'Starting database, debug API, and web server. The API will pause at breakpoint() calls.\n'
+else
+  printf 'Starting database, API, and web server. Press Ctrl+C to stop the API and web server.\n'
+fi
 "${compose[@]}" up -d --wait --wait-timeout 60 db meta studio &
 db_pid=$!
 pids+=("$db_pid")
-uv run --env-file .env --no-sync uvicorn careersignal.api:app \
-  --host 127.0.0.1 --reload --reload-dir src &
-api_pid=$!
-pids+=("$api_pid")
+api_command=(uv run --env-file .env --no-sync)
+if [[ $debug_api == true ]]; then
+  # Keep Uvicorn startup interactive; breakpoint() opens pdb only at the
+  # application locations being inspected, rather than at Uvicorn's imports.
+  api_command+=(uvicorn careersignal.api:app)
+else
+  api_command+=(uvicorn careersignal.api:app --reload --reload-dir src)
+fi
+if [[ $debug_api == true ]]; then
+  api_pid=
+else
+  "${api_command[@]}" --host 127.0.0.1 &
+  api_pid=$!
+  pids+=("$api_pid")
+fi
 npm --prefix web run dev -- --strictPort &
 web_pid=$!
 pids+=("$web_pid")
@@ -91,6 +111,24 @@ if [[ $start_langfuse == true ]]; then
     langfuse_pid=$!
     pids+=("$langfuse_pid")
   fi
+fi
+
+if [[ $debug_api == true ]]; then
+  wait "$db_pid"
+  status=$?
+  forget_pid "$db_pid"
+  if (( status != 0 )); then
+    printf 'Database services failed to start (status %s).\n' "$status" >&2
+    exit "$status"
+  fi
+  db_pid=
+  if ! uv run --env-file .env --no-sync python -m careersignal db-health; then
+    printf 'Database is not ready. Check the selected project, .env, and migrations in README.md.\n' >&2
+    exit 1
+  fi
+  printf 'Database is ready. API debugging is active: http://127.0.0.1:8000/docs  Web: http://127.0.0.1:5173/\n'
+  "${api_command[@]}" --host 127.0.0.1
+  exit $?
 fi
 
 while true; do
