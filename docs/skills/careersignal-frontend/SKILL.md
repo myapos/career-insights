@@ -15,6 +15,8 @@ Read stored results on page load. Treat explicit refresh as an ingestion request
 
 Verify keyboard and focus behavior, accessible names, and status indicators that work without relying on color. Test visible behavior with fixture-backed responses.
 
+Use severity-appropriate toast notifications with an icon rather than inline messages for new informational, success, warning, and error notifications. Reuse `web/src/shared/StatusToast.vue` and extend it when needed. Keep actionable and safety-critical guidance available until addressed or dismissed, with accessible announcements and keyboard-accessible dismissal; do not rely on color alone.
+
 Prefer icon buttons with concise tooltips for lightweight utility actions instead of repeated text buttons, while keeping the accessible label explicit and primary actions clearly textual.
 
 Prefer icons without backgrounds or borders. Preserve visible keyboard focus and communicate selected states without relying on color alone.

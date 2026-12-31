@@ -1,5 +1,77 @@
 # Deduplication baseline
 
+## Local observability review — 2026-12-31
+
+**Current scope:** Automatic cleanup has been removed. The checks below
+describe earlier implementations and do not establish that automatic
+retention is enforced. Delete traces manually in Langfuse. See the
+[current setup](api-setup.md#local-langfuse-observability).
+
+Focused synthetic backend checks for tracing, gateway routing, evaluation and
+retention passed (109 passed, 15 live cases skipped). The existing Phase 6
+offline script passed 193 backend tests with 16 skips and 51 frontend tests;
+the full frontend suite passed 210 tests, followed by build and lint. Ruff and
+mypy passed. These checks use fakes and do not verify a running Langfuse
+deployment. Docker daemon access was denied in this environment, so the new
+migration was not replayed against PostgreSQL and actual Langfuse ingestion,
+asynchronous deletion, and streamed HTTP tracing remain unverified. Automatic
+deletion is implemented but remains disabled behind an explicit local
+verification gate; offline tests do not establish complete trace discovery or
+deletion. No new live model comparison was run.
+
+The follow-up Langfuse retention implementation passed 30 focused backend
+privacy and cleanup tests and four retention UI tests. It exercises complete
+cursor enumeration, no-delete-on-invalid-page behavior, 1,000-trace delete
+batches, accepted-batch retry reporting, status reporting, and the explicit
+operator gate. These remain fake
+API contracts; they do not verify the configured self-hosted Langfuse release
+or replay the PostgreSQL migration.
+
+On the same date, a separate local check against Langfuse 4.107.0 successfully
+submitted one metadata-only synthetic model-call trace through the CareerSignal
+exporter and retrieved it with the project's API key. The restarted API loaded
+the configured tracing settings. This checks exporter ingestion and read
+access, not an end-to-end application workflow, deletion, or migration replay.
+The synthetic trace remains in the local project.
+
+The owner subsequently ran signed-in assistant search, company research, and
+cover-letter generation against the local deployment and reported all three
+traces with empty input and output previews. Screenshots in the review
+conversation show the three trace names, successful company-research metadata,
+and an empty cover-letter preview. This is a manual check, not a reproducible
+privacy audit or evidence for other providers and failure paths. A follow-up
+offline run passed 157 backend tests (one skipped), 210 frontend tests, the
+frontend build, and targeted observability lint and type checks. A subsequent
+full backend run passed 386 tests with 34 skipped; repository-wide Ruff and
+mypy, and frontend lint also passed.
+
+Migration verification replayed all 16 migrations twice in an isolated
+container using the configured Supabase PostgreSQL image. A temporary
+restricted `careersignal_app` login could insert, read, and update retention
+settings but was denied delete access. The temporary container was removed;
+a read-only check initially found migration 16 missing from the operator's
+existing database. With the owner's approval it was subsequently applied;
+the application role's read, insert, and update grants were verified without
+creating retention settings or enabling cleanup.
+
+For the deletion check, the owner supplied a key to a separate disposable
+Langfuse project. The project was empty, and the exporter created one expired
+synthetic trace which retention enumeration found. The deletion API returned
+403 because the temporary project key had Developer permissions. After the
+owner supplied a Full-access key for that same project, a guarded request
+through the retention implementation accepted deletion of that one synthetic
+trace, which was absent on two subsequent enumerations. No real-project traces
+were targeted. This checks enumeration and asynchronous deletion on Langfuse
+4.107.0, not the live scheduler or complete erasure from backups and datasets.
+The real project's Developer key and automatic cleanup gate remain unchanged.
+
+The staged review fixed optional tracing interrupting workflows when sign-in
+configuration is incomplete, serialized retention settings and previews with
+cleanup, and corrected the displayed status after a preview. Regression tests
+passed; the full backend suite passed 394 tests with 34 skipped, and all 212
+frontend tests, build, lint, Ruff, and mypy passed. Lock contention was tested
+with fakes, not against live PostgreSQL; the live scheduler remains unverified.
+
 ## Phase 6 repeatable offline verification — 2026-12-28
 
 Run `scripts/verification/phase6-offline.sh` from the repository root. It
@@ -94,12 +166,39 @@ expected sets have recall 1. Invalid or repeated IDs fail the case.
 
 Use the [README command](../README.md#job-search-assistant) for both evaluations.
 For provider/model comparisons, run each configuration separately, preserve its
-JUnit report, and compare the same case IDs and dataset fingerprints. Include
+JUnit report, and compare the same case IDs, dataset fingerprints, and clean
+Git revision. Explicit provider selection supports Ollama, Cloudflare, and
+OpenRouter without Cloudflare-to-OpenRouter fallback; the default cloud route
+retains the application's normal fallback policy. The report records requested
+and actual provider, model, fallback, revision, and dirty/clean/unknown working
+tree state. Explicitly choosing OpenRouter's automatic router does not pin a
+single model. Include
 failed cases and actual fallback attribution when interpreting quality. Per-case
 latency includes network and gateway overhead; repeated runs and representative
 workloads are needed before drawing latency conclusions. These five small,
 synthetic cases are a regression sample, not representative accuracy evidence.
 A subsequent owner-run live evaluation is documented below; no new model comparison has been run.
+
+### Synthetic comparison attempt — 2026-12-31
+
+A comparison was attempted on the same 10 interpretation and five title cases
+using revision `c157e484ba7a7219dfc8bf461642269490cbcb49` with a dirty working
+tree. The requested Cloudflare model `@cf/google/gemma-4-26b-a4b-it` passed
+all 15 cases. Interpretation request latencies ranged from 0.693 to 3.979 s
+(mean 1.653 s); title request latencies ranged from 0.395 to 4.157 s (mean
+1.857 s). These are single-run synthetic request timings, including network and
+gateway overhead, and are not representative latency measurements.
+
+The pinned OpenRouter model `google/gemma-4-26b-a4b-it:free` returned HTTP 429
+for all 15 cases; those failures measure availability, not model accuracy.
+Single-case probes with `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
+and `google/gemma-4-31b-it:free` also failed due to model unavailability and
+rate limiting, respectively. Two later one-case retries of the pinned Gemma model
+also returned HTTP 429; the full run was not repeated. No quality or latency
+comparison can be drawn.
+The local ignored reports are in `evaluation-reports/`; failures may contain
+details that should be reviewed before sharing. Repeat both configurations on
+the same clean revision and identical cases once two models are available.
 
 ### Owner-run live evaluation — 2026-12-28
 

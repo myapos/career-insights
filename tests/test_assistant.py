@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
@@ -37,6 +38,50 @@ def isolate_assistant_caches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def request(origin: str = ORIGIN) -> Request:
     return Request({"type": "http", "headers": [(b"origin", origin.encode())]})
+
+
+@pytest.mark.parametrize("tracing_enabled", [False, True])
+def test_should_search_when_tracing_cannot_load_auth_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    tracing_enabled: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake")
+    monkeypatch.setenv(
+        "CAREERSIGNAL_LANGFUSE_ENABLED", str(tracing_enabled).lower()
+    )
+    monkeypatch.setenv(
+        "CAREERSIGNAL_LANGFUSE_BASE_URL", "http://127.0.0.1:3000"
+    )
+    monkeypatch.setenv("CAREERSIGNAL_LANGFUSE_PUBLIC_KEY", "public")
+    monkeypatch.setenv("CAREERSIGNAL_LANGFUSE_SECRET_KEY", "secret")
+
+    def unavailable_auth() -> None:
+        raise HTTPException(503, "Google sign-in configuration is incomplete.")
+
+    auth = Mock(side_effect=unavailable_auth)
+    monkeypatch.setattr(api, "configured_google_auth", auth)
+    monkeypatch.setattr(api, "read_database", lambda: iter([object()]))
+    monkeypatch.setattr(api, "count_current_jobs", lambda *_args: 0)
+    monkeypatch.setattr(api, "current_jobs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        api,
+        "plan_job_search",
+        lambda *_args, **_kwargs: ToolResult(
+            '{"role_search":false}', "fixture"
+        ),
+    )
+    result = api.assistant_search(
+        api.AssistantSearchRequest(questions=["jobs"], cloud_approved=True),
+        request(),
+        uuid4(),
+    )
+    assert result["total"] == 0
+    assert auth.call_count == int(tracing_enabled)
+    assert (
+        "langfuse_trace_eligibility_failed" in caplog.text
+    ) is tracing_enabled
+    assert "Google sign-in configuration is incomplete" not in caplog.text
 
 
 def test_search_uses_validated_filters_and_prevents_replay(

@@ -47,7 +47,7 @@ def test_model_results_are_compared_and_reported(
     clock: Iterator[float] = iter([1.0, 1.25])
     monkeypatch.setattr("time.monotonic", lambda: next(clock))
     properties: dict[str, object] = {}
-    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""))
+    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""), None)
     with httpx.Client() as client:
         evaluation.test_model_interprets_search_filters(
             case, settings, client, properties.__setitem__
@@ -57,6 +57,7 @@ def test_model_results_are_compared_and_reported(
         "latency_seconds": 0.25,
         "provider": "fake",
         "model": "test-model",
+        "fallback_reason": "",
     }
 
 
@@ -70,7 +71,7 @@ def test_failure_still_records_latency(
     clock: Iterator[float] = iter([1.0, 1.5])
     monkeypatch.setattr("time.monotonic", lambda: next(clock))
     properties: dict[str, object] = {}
-    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""))
+    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""), None)
     with httpx.Client() as client, pytest.raises(GenerationUnavailable):
         evaluation.test_model_interprets_search_filters(
             evaluation.CASES[0], settings, client, properties.__setitem__
@@ -104,7 +105,7 @@ def test_title_evaluation_records_quality_and_rejects_mismatch(
     result = ToolResult('{"selected":[0]}', "test-model", provider="fake")
     monkeypatch.setattr(titles, "plan_job_search", lambda *a, **k: result)
     properties: dict[str, object] = {}
-    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""))
+    settings = (OpenRouterSettings("", ""), CloudflareSettings("", ""), None)
     with httpx.Client() as client, pytest.raises(AssertionError):
         titles.test_model_selects_relevant_titles(
             case, settings, client, properties.__setitem__
@@ -115,3 +116,32 @@ def test_title_evaluation_records_quality_and_rejects_mismatch(
     assert properties["precision"] == 1.0
     assert properties["recall"] == 0.5
     assert "latency_seconds" in properties
+
+
+def test_should_select_ollama_without_cloud_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "CAREERSIGNAL_OLLAMA_BASE_URL", "http://127.0.0.1:11434"
+    )
+    monkeypatch.setenv("CAREERSIGNAL_EVALUATION_OLLAMA_MODEL", "fake-model")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "configured-but-unused")
+    settings, cloudflare, ollama = conftest.evaluation_model_settings("ollama")
+    assert not settings.cloud_enabled
+    assert not cloudflare.enabled
+    assert ollama is not None and ollama.model == "fake-model"
+
+
+def test_should_select_openrouter_without_cloudflare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-key")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
+    monkeypatch.setenv("CAREERSIGNAL_CLOUDFLARE_FREE_PLAN_CONFIRMED", "true")
+    settings, cloudflare, ollama = conftest.evaluation_model_settings(
+        "openrouter"
+    )
+    assert settings.cloud_enabled
+    assert not cloudflare.enabled
+    assert ollama is None

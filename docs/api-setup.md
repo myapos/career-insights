@@ -14,6 +14,7 @@ provider credentials. Follow the [quick start](../README.md#quick-start) and
 | [Ollama](#ollama) | Explicitly selected local-server job assistant, research answers, and cover-letter previews | Server URL; choose an installed model in the UI |
 | [Google](#google-sign-in) | Sign-in for local candidate profiles and CV import | OAuth client, allowed email, session secret |
 | [Tavily and Exa](#tavily-and-exa-company-research) | Optional local company research; live application use is explicitly opt-in | Provider key and live-research flag |
+| [Langfuse](#local-langfuse-observability) | Optional local AI observability for the operator | Local deployment, project keys and explicit tracing flag |
 
 ## Prepare your local configuration
 
@@ -33,6 +34,104 @@ provider credentials. Follow the [quick start](../README.md#quick-start) and
 
 Provider interfaces, terms, quotas, and prices can change. Check them before
 creating credentials or making requests.
+
+## Local Langfuse observability
+
+The integration is disabled by default and is for a trusted local
+operator, not a shared public deployment. Signed-out real workflows are not
+traced. Signed-in real workflows send metadata only; prompts, responses,
+candidate information, and source content must not be sent. Synthetic
+evaluation content requires a separate explicit opt-in. See
+[ADR 0031](adr/0031-local-ai-observability.md).
+
+Langfuse is a separate multi-service deployment and is not included in the
+CareerSignal Compose stack. Its [self-hosted Docker Compose guide](https://langfuse.com/self-hosting/deployment/docker-compose)
+describes installation and secret generation. For a reproducible installation,
+review and check out an explicit Langfuse release and pin all application
+images to that same release, rather than a moving major-version tag. Review and
+pin the remaining infrastructure images too. Generate unique secrets, keep
+them outside this repository, and do not reuse CareerSignal database secrets.
+Bind every published port to loopback; the upstream example includes ports
+exposed on all interfaces by default. Check for port conflicts, especially the
+Langfuse UI on port 3000. Create a dedicated local project and API keys. The
+upstream OSS deployment can send usage telemetry by default; see its
+[telemetry documentation](https://langfuse.com/self-hosting/security/telemetry)
+and set `TELEMETRY_ENABLED=false` for local OSS if telemetry is not desired.
+Container image downloads still require network access. Do not expose this
+operator interface to the internet.
+
+### Starting and stopping Langfuse
+
+After completing the separate deployment setup, start it alongside the
+development services from the CareerSignal repository root:
+
+```sh
+./scripts/start-dev.sh --langfuse
+# Or select an existing CareerSignal database project:
+./scripts/start-dev.sh --langfuse careersignal-smoke
+```
+
+By default, the launcher expects `docker-compose.yml` and its private `.env`
+in the sibling directory `../career-signal-langfuse`. Override that directory
+for this command if needed:
+
+```sh
+CAREERSIGNAL_LANGFUSE_DIR=/absolute/path/to/langfuse ./scripts/start-dev.sh --langfuse
+```
+
+The launcher uses the separate `career-signal-langfuse` Compose project and
+starts it concurrently with the database, API, and web server. If its files
+are missing or startup fails, the launcher reports the error and CareerSignal
+continues without waiting for Langfuse. Starting the containers does not enable
+tracing or create an account or API keys. The UI can take additional time to
+initialize at [http://127.0.0.1:3000](http://127.0.0.1:3000). Check its health
+at [http://127.0.0.1:3000/api/public/health](http://127.0.0.1:3000/api/public/health).
+
+Ctrl+C stops the API and web servers but leaves both Compose projects running.
+From the CareerSignal repository root, use the same Langfuse directory to
+inspect or stop its services:
+
+```sh
+docker compose --project-directory ../career-signal-langfuse -f ../career-signal-langfuse/docker-compose.yml -p career-signal-langfuse ps
+docker compose --project-directory ../career-signal-langfuse -f ../career-signal-langfuse/docker-compose.yml -p career-signal-langfuse stop
+```
+
+Replace both directory references in each command if using `CAREERSIGNAL_LANGFUSE_DIR`.
+Stopping preserves containers and volumes; `up -d` starts them again. Avoid
+`down -v`, which deletes the project's data volumes. Langfuse is resource
+intensive; check the upstream deployment requirements and available memory.
+
+### Connecting CareerSignal
+
+In CareerSignal's ignored `.env`, set `CAREERSIGNAL_LANGFUSE_ENABLED=true`,
+`CAREERSIGNAL_LANGFUSE_BASE_URL` to the loopback HTTP address of the local
+Langfuse UI, and `CAREERSIGNAL_LANGFUSE_PUBLIC_KEY` and
+`CAREERSIGNAL_LANGFUSE_SECRET_KEY` to the dedicated project's keys. Restart
+the API. To use the retained candidate-only preview API, explicitly set
+`CAREERSIGNAL_LANGFUSE_DEDICATED_PROJECT_CONFIRMED=true` only after confirming
+that the project is dedicated to this installation.
+For Langfuse 4.107.0, a Developer project key can send and read traces.
+CareerSignal does not delete traces automatically; do not upgrade the project
+key to enable automatic cleanup.
+`CAREERSIGNAL_LANGFUSE_SYNTHETIC_CONTENT=true` separately permits
+content from explicitly scoped synthetic evaluations; never put real user
+data into those fixtures. Synthetic search input is reconstructed from the
+application template and may differ from the final provider-specific request.
+Optionally set `CAREERSIGNAL_CODE_REVISION` to the
+40-character lowercase Git commit SHA of the deployed code; omit it if the
+working tree is not clean.
+
+Delete traces manually in the local Langfuse interface; CareerSignal does not
+enforce a retention period. Settings no longer exposes the incomplete
+candidate-count preview; its existing API remains available, records preview
+status locally, and neither identifies every trace nor deletes data. Stored
+retention settings are unchanged.
+Deletion requests accepted before automatic cleanup was removed may still
+complete asynchronously.
+
+Consult [Langfuse deletion guidance](https://langfuse.com/docs/administration/data-deletion).
+Datasets, media and backups require separate retention; manual trace deletion
+alone is not a complete erasure guarantee.
 
 ## Jooble Greece
 

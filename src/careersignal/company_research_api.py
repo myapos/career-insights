@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -12,11 +14,16 @@ from fastapi.responses import StreamingResponse
 from psycopg import Connection
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from careersignal.ai_observability import (
+    authenticated_trace,
+    local_langfuse_settings,
+)
 from careersignal.candidate_auth import (
     GoogleAuthSettings,
     require_csrf,
     session_account_id,
 )
+from careersignal.candidate_profile_repository import account_exists
 from careersignal.company_research import (
     ApprovalRejected,
     CompanyResearchError,
@@ -30,6 +37,26 @@ from careersignal.llm_gateway import (
 )
 
 Database = Connection[tuple[object, ...]]
+logger = logging.getLogger(__name__)
+
+
+def trace_session_eligible(
+    request: Request,
+    settings_getter: Callable[[], GoogleAuthSettings | None],
+    read_database: Callable[[], Iterator[Database]],
+) -> bool:
+    """Fail closed for tracing when a session's local account is missing."""
+    if local_langfuse_settings(os.environ) is None:
+        return False
+    try:
+        account_id = session_account_id(request, settings_getter())
+        if account_id is None:
+            return False
+        with contextmanager(read_database)() as connection:
+            return account_exists(connection, account_id)
+    except Exception:
+        logger.warning("langfuse_trace_eligibility_failed")
+        return False
 
 
 def company_research_scope(request: Request) -> str:
@@ -266,6 +293,16 @@ def create_company_research_router(
         except CompanyResearchError as error:
             raise HTTPException(503, str(error)) from None
 
+    def trace_generation(
+        request: Request, operation: Callable[[], dict[str, object]]
+    ) -> dict[str, object]:
+        with authenticated_trace(
+            trace_session_eligible(
+                request, configured_google_auth_getter, read_database
+            )
+        ):
+            return operation()
+
     @router.post("/runs/{run_id}/chat")
     def chat(
         run_id: UUID,
@@ -282,18 +319,21 @@ def create_company_research_router(
         try:
             service = service_getter()
             scope = company_research_scope(request)
-            return service.generate_once(
-                scope=scope,
-                run_id=run_id,
-                key=idempotency_key,
-                payload={"action": "chat", **payload.model_dump()},
-                operation=lambda: service.chat(
+            return trace_generation(
+                request,
+                lambda: service.generate_once(
                     scope=scope,
                     run_id=run_id,
-                    question=payload.question,
-                    provider_approved=payload.provider_approved,
-                    provider=payload.provider,
-                    model=payload.model,
+                    key=idempotency_key,
+                    payload={"action": "chat", **payload.model_dump()},
+                    operation=lambda: service.chat(
+                        scope=scope,
+                        run_id=run_id,
+                        question=payload.question,
+                        provider_approved=payload.provider_approved,
+                        provider=payload.provider,
+                        model=payload.model,
+                    ),
                 ),
             )
         except RunNotFound as error:
@@ -321,6 +361,13 @@ def create_company_research_router(
             service.observation_snapshot(scope=scope, run_id=run_id)
         except RunNotFound as error:
             raise HTTPException(404, str(error)) from None
+        trace_enabled = await asyncio.to_thread(
+            lambda: trace_session_eligible(
+                request,
+                configured_google_auth_getter,
+                read_database,
+            )
+        )
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
         active = True
@@ -331,8 +378,11 @@ def create_company_research_router(
 
         def perform() -> None:
             try:
-                with research_response_stream(
-                    lambda text: publish("delta", text)
+                with (
+                    authenticated_trace(trace_enabled),
+                    research_response_stream(
+                        lambda text: publish("delta", text)
+                    ),
                 ):
                     result = service.generate_once(
                         scope=scope,
@@ -431,25 +481,28 @@ def create_company_research_router(
         try:
             service = service_getter()
             scope = company_research_scope(request)
-            return service.generate_once(
-                scope=scope,
-                run_id=run_id,
-                key=idempotency_key,
-                payload={
-                    "action": "draft",
-                    **payload.model_dump(),
-                    "profile": selected_profile,
-                },
-                operation=lambda: service.approve_draft(
+            return trace_generation(
+                request,
+                lambda: service.generate_once(
                     scope=scope,
                     run_id=run_id,
-                    profile=selected_profile,
-                    provider_approved=payload.provider_approved,
-                    source_ids=payload.source_ids,
-                    instruction=payload.instruction,
-                    current_text=payload.current_text,
-                    provider=payload.provider,
-                    model=payload.model,
+                    key=idempotency_key,
+                    payload={
+                        "action": "draft",
+                        **payload.model_dump(),
+                        "profile": selected_profile,
+                    },
+                    operation=lambda: service.approve_draft(
+                        scope=scope,
+                        run_id=run_id,
+                        profile=selected_profile,
+                        provider_approved=payload.provider_approved,
+                        source_ids=payload.source_ids,
+                        instruction=payload.instruction,
+                        current_text=payload.current_text,
+                        provider=payload.provider,
+                        model=payload.model,
+                    ),
                 ),
             )
         except ApprovalRejected as error:
