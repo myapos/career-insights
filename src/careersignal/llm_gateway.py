@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import random
+import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -17,6 +18,11 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+
+from careersignal.ai_observability import (
+    emit_model_call_trace,
+    synthetic_content_enabled,
+)
 
 _stream_callback: ContextVar[Callable[[str], None] | None] = ContextVar(
     "research_stream_callback", default=None
@@ -789,7 +795,7 @@ def _plan_cloudflare_job_search(
         ) from error
 
 
-def plan_job_search(
+def _plan_job_search_untraced(
     settings: OpenRouterSettings,
     questions: list[str],
     *,
@@ -868,6 +874,74 @@ def plan_job_search(
     )
 
 
+def plan_job_search(
+    settings: OpenRouterSettings,
+    questions: list[str],
+    *,
+    client: httpx.Client,
+    cloudflare_settings: CloudflareSettings | None = None,
+    cloud_approved: bool = False,
+    titles: list[str] | None = None,
+    ollama_settings: OllamaSettings | None = None,
+) -> ToolResult:
+    """Plan a search and record an explicitly scoped model-call trace."""
+    started = time.time_ns()
+    workflow: Literal["assistant_search", "title_selection"] = (
+        "assistant_search" if titles is None else "title_selection"
+    )
+    try:
+        result = _plan_job_search_untraced(
+            settings,
+            questions,
+            client=client,
+            cloudflare_settings=cloudflare_settings,
+            cloud_approved=cloud_approved,
+            titles=titles,
+            ollama_settings=ollama_settings,
+        )
+    except Exception as error:
+        emit_model_call_trace(
+            workflow=workflow,
+            provider=getattr(error, "provider", None),
+            model=None,
+            started_ns=started,
+            outcome="error",
+            failure_reason=getattr(error, "reason", None),
+        )
+        raise
+    synthetic_request = None
+    if synthetic_content_enabled():
+        try:
+            synthetic_request = (
+                _search_request_body(questions, result.model)
+                if titles is None
+                else _title_request_body(questions, titles, result.model)
+            )
+        except Exception:
+            # Trace preparation must not alter generation results.
+            pass
+    emit_model_call_trace(
+        workflow=workflow,
+        provider=result.provider,
+        model=result.model,
+        started_ns=started,
+        outcome="success",
+        fallback=bool(result.fallback_reason),
+        attempted_provider=(
+            "ollama"
+            if ollama_settings is not None
+            else "cloudflare_workers_ai"
+            if cloud_approved
+            and cloudflare_settings is not None
+            and cloudflare_settings.enabled
+            else "openrouter"
+        ),
+        synthetic_input=synthetic_request,
+        synthetic_output=result.arguments,
+    )
+    return result
+
+
 def _plan_ollama_job_search(
     settings: OllamaSettings,
     questions: list[str],
@@ -929,7 +1003,7 @@ def _plan_ollama_job_search(
         ) from error
 
 
-def generate(
+def _generate_untraced(
     settings: OpenRouterSettings,
     messages: list[dict[str, str]],
     *,
@@ -986,6 +1060,77 @@ def generate(
             if error.reason != "rate_limit" or not openrouter_available:
                 raise
     return generate_openrouter()
+
+
+def generate(
+    settings: OpenRouterSettings,
+    messages: list[dict[str, str]],
+    *,
+    data_class: Literal["job_search", "company_research", "personal"],
+    client: httpx.Client,
+    cloudflare_settings: CloudflareSettings | None = None,
+    cloud_approved: bool = False,
+    ollama_settings: OllamaSettings | None = None,
+    local_approved: bool = False,
+) -> GenerationResult:
+    """Generate and record an explicitly scoped model-call trace."""
+    started = time.time_ns()
+    workflow: Literal[
+        "cover_letter", "company_research", "assistant_search"
+    ] = (
+        "cover_letter"
+        if data_class == "personal"
+        else "company_research"
+        if data_class == "company_research"
+        else "assistant_search"
+    )
+    try:
+        result = _generate_untraced(
+            settings,
+            messages,
+            data_class=data_class,
+            client=client,
+            cloudflare_settings=cloudflare_settings,
+            cloud_approved=cloud_approved,
+            ollama_settings=ollama_settings,
+            local_approved=local_approved,
+        )
+    except Exception as error:
+        emit_model_call_trace(
+            workflow=workflow,
+            provider=getattr(error, "provider", None),
+            model=None,
+            started_ns=started,
+            outcome="error",
+            failure_reason=getattr(error, "reason", None),
+        )
+        raise
+    emit_model_call_trace(
+        workflow=workflow,
+        provider=result.provider,
+        model=result.model,
+        started_ns=started,
+        outcome="success",
+        fallback=(
+            result.provider == "openrouter"
+            and cloud_approved
+            and cloudflare_settings is not None
+            and cloudflare_settings.enabled
+        ),
+        attempted_provider=(
+            "ollama"
+            if ollama_settings is not None
+            else "cloudflare_workers_ai"
+            if cloud_approved
+            and cloudflare_settings is not None
+            and cloudflare_settings.enabled
+            else "openrouter"
+        ),
+        synthetic_input=messages,
+        synthetic_output=result.content,
+        usage=result.usage,
+    )
+    return result
 
 
 def _generate_ollama(

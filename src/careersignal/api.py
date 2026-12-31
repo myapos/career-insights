@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -39,6 +39,7 @@ from pydantic import (
 )
 from starlette.middleware.sessions import SessionMiddleware
 
+from careersignal.ai_observability import authenticated_trace
 from careersignal.assistant_search import (
     CandidateTitlesChanged,
     CloudConsentRequired,
@@ -76,7 +77,10 @@ from careersignal.candidate_profile_repository import (
     save_profile,
 )
 from careersignal.candidate_skill_catalog import CANDIDATE_SKILL_CATALOG
-from careersignal.company_research_api import create_company_research_router
+from careersignal.company_research_api import (
+    create_company_research_router,
+    trace_session_eligible,
+)
 from careersignal.company_research_generation import (
     configured_company_research_generation,
 )
@@ -94,6 +98,17 @@ from careersignal.llm_gateway import (
     configured_ollama,
     ollama_capable_models,
     plan_job_search,
+)
+from careersignal.observability_retention import (
+    RetentionBusy,
+    RetentionUnavailable,
+    acquire_retention_lock,
+    get_retention,
+    get_retention_status,
+    preview_retention,
+    record_retention_status,
+    release_retention_lock,
+    save_retention,
 )
 from careersignal.provider_status import ATTRIBUTION, provider_status
 from careersignal.read_models import (
@@ -548,6 +563,111 @@ def logout(
 def candidate_profile_skills() -> list[str]:
     """List skills available for explicit candidate profile selection."""
     return list(CANDIDATE_SKILL_CATALOG)
+
+
+class ObservabilityRetentionSettings(BaseModel):
+    """Installation-wide operator preference for Langfuse trace retention."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    retention_days: int = Field(default=30, ge=3, le=3650, strict=True)
+
+
+class ObservabilityRetentionView(ObservabilityRetentionSettings):
+    cleanup_available: bool = False
+    last_run_at: datetime | None = None
+    last_status: (
+        Literal["dry_run", "requested", "verified", "failed"] | None
+    ) = None
+    last_count: int | None = None
+
+
+@app.get(
+    "/api/v1/settings/observability-retention",
+    response_model=ObservabilityRetentionView,
+)
+def observability_retention_settings(
+    request: Request, response: Response, database: CandidateReadDatabase
+) -> ObservabilityRetentionView:
+    disable_response_cache(response)
+    require_current_account(database, request)
+    _, days = get_retention(database)
+    last_run_at, last_status, last_count = get_retention_status(database)
+    return ObservabilityRetentionView(
+        enabled=False,
+        retention_days=days,
+        cleanup_available=False,
+        last_run_at=last_run_at,
+        last_status=last_status,
+        last_count=last_count,
+    )
+
+
+@app.put(
+    "/api/v1/settings/observability-retention",
+    response_model=ObservabilityRetentionView,
+)
+def update_observability_retention(
+    settings: ObservabilityRetentionSettings,
+    request: Request,
+    response: Response,
+    database: CandidateWriteDatabase,
+    x_csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> ObservabilityRetentionView:
+    disable_response_cache(response)
+    require_csrf(request, x_csrf_token)
+    require_current_account(database, request)
+    if settings.enabled:
+        raise HTTPException(
+            400, "Automatic Langfuse cleanup is not supported."
+        )
+    try:
+        save_retention(database, settings.enabled, settings.retention_days)
+    except RetentionBusy as error:
+        raise HTTPException(409, str(error)) from None
+    last_run_at, last_status, last_count = get_retention_status(database)
+    return ObservabilityRetentionView(
+        enabled=settings.enabled,
+        retention_days=settings.retention_days,
+        cleanup_available=False,
+        last_run_at=last_run_at,
+        last_status=last_status,
+        last_count=last_count,
+    )
+
+
+@app.post("/api/v1/settings/observability-retention/dry-run")
+def preview_observability_retention(
+    request: Request,
+    response: Response,
+    database: CandidateWriteDatabase,
+    x_csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
+) -> dict[str, int]:
+    """Count candidates, without submitting deletion requests."""
+    disable_response_cache(response)
+    require_csrf(request, x_csrf_token)
+    require_current_account(database, request)
+    if not acquire_retention_lock(database):
+        raise HTTPException(
+            409,
+            "A trace preview is running; retry after it finishes.",
+        )
+    try:
+        _, days = get_retention(database)
+        database.commit()
+        with httpx.Client(trust_env=False) as client:
+            count = preview_retention(
+                days, now=datetime.now(UTC), client=client
+            )
+        record_retention_status(database, "dry_run", count)
+        database.commit()
+        return {"eligible_count": count}
+    except RetentionUnavailable:
+        raise HTTPException(
+            503, "Langfuse retention preview unavailable."
+        ) from None
+    finally:
+        release_retention_lock(database)
 
 
 @app.get("/api/v1/settings/ai", response_model=AiPreference)
@@ -1123,9 +1243,16 @@ def assistant_search(
             if payload.provider == "ollama"
             else None
         )
-        with httpx.Client(
-            follow_redirects=False, trust_env=ollama is None
-        ) as client:
+        with (
+            authenticated_trace(
+                trace_session_eligible(
+                    request, configured_google_auth, read_database
+                )
+            ),
+            httpx.Client(
+                follow_redirects=False, trust_env=ollama is None
+            ) as client,
+        ):
             return search_jobs(
                 SearchContext(
                     questions=payload.questions,

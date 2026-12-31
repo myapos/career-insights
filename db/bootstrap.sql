@@ -116,4 +116,12 @@ SELECT NOT EXISTS (
     INSERT INTO careersignal.schema_migrations (version) VALUES (15);
 \endif
 
+SELECT NOT EXISTS (
+    SELECT FROM careersignal.schema_migrations WHERE version = 16
+) AS apply_v16 \gset
+\if :apply_v16
+    \ir migrations/0016_observability_retention.sql
+    INSERT INTO careersignal.schema_migrations (version) VALUES (16);
+\endif
+
 COMMIT;

@@ -1,12 +1,58 @@
 """Pytest options for explicitly approved live model evaluations."""
 
 import os
+import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
 
-from careersignal.llm_gateway import CloudflareSettings, OpenRouterSettings
+from careersignal.llm_gateway import (
+    CloudflareSettings,
+    OllamaSettings,
+    OpenRouterSettings,
+    configured_ollama,
+)
+
+
+def evaluation_revision() -> tuple[str, str]:
+    """Identify the code under test without exposing local file names."""
+    root = Path(__file__).resolve().parent.parent
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable", "unknown"
+    return commit or "unavailable", "dirty" if status else "clean"
+
+
+@pytest.fixture(autouse=True)
+def record_evaluation_revision(request: pytest.FixtureRequest) -> None:
+    """Attach reproducibility metadata only to opt-in evaluation cases."""
+    if request.node.get_closest_marker("live_model_evaluation") is None:
+        return
+    record_property = request.getfixturevalue("record_property")
+    revision, working_tree = evaluation_revision()
+    record_property("git_revision", revision)
+    record_property("git_working_tree", working_tree)
+    record_property(
+        "requested_provider", request.config.getoption("--evaluation-provider")
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -31,7 +77,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--live-model-evaluation",
         action="store_true",
         default=False,
-        help="approve sending synthetic evaluation cases to a cloud model",
+        help="approve sending synthetic cases to the selected model",
+    )
+    parser.addoption(
+        "--evaluation-provider",
+        choices=("cloud", "cloudflare", "openrouter", "ollama"),
+        default="cloud",
+        help="select a provider for the enabled synthetic evaluation",
     )
 
 
@@ -54,7 +106,18 @@ def pytest_collection_modifyitems(
 
 
 @pytest.fixture(scope="module")
-def model_settings() -> tuple[OpenRouterSettings, CloudflareSettings]:
+def model_settings(
+    request: pytest.FixtureRequest,
+) -> tuple[OpenRouterSettings, CloudflareSettings, OllamaSettings | None]:
+    return evaluation_model_settings(
+        request.config.getoption("--evaluation-provider")
+    )
+
+
+def evaluation_model_settings(
+    provider: str,
+) -> tuple[OpenRouterSettings, CloudflareSettings, OllamaSettings | None]:
+    """Select a single evaluation route without contacting a provider."""
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     cloudflare = CloudflareSettings(
         account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
@@ -66,6 +129,23 @@ def model_settings() -> tuple[OpenRouterSettings, CloudflareSettings]:
             == "true"
         ),
     )
+    if provider == "ollama":
+        model = os.getenv("CAREERSIGNAL_EVALUATION_OLLAMA_MODEL", "").strip()
+        if not model:
+            pytest.fail("Set CAREERSIGNAL_EVALUATION_OLLAMA_MODEL first")
+        return (
+            OpenRouterSettings("", ""),
+            CloudflareSettings("", ""),
+            configured_ollama(os.environ, model),
+        )
+    if provider == "cloudflare":
+        api_key = ""
+        if not cloudflare.enabled:
+            pytest.fail("Configure Cloudflare Workers AI first")
+    if provider == "openrouter":
+        cloudflare = CloudflareSettings("", "")
+        if not api_key:
+            pytest.fail("Configure OpenRouter first")
     if not api_key and not cloudflare.enabled:
         pytest.fail("Configure Cloudflare Workers AI or OpenRouter first")
     return (
@@ -75,6 +155,7 @@ def model_settings() -> tuple[OpenRouterSettings, CloudflareSettings]:
             cloud_enabled=bool(api_key),
         ),
         cloudflare,
+        None,
     )
 
 

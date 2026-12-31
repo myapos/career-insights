@@ -3,10 +3,26 @@ set -u
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." || exit 1
 
-if (( $# > 1 )) || { (( $# == 1 )) && [[ -z $1 || $1 == -* ]]; }; then
-  printf 'Usage: %s [compose-project-name]\n' "$0" >&2
+usage() {
+  printf 'Usage: %s [--langfuse] [compose-project-name]\n' "$0" >&2
   exit 2
-fi
+}
+
+start_langfuse=false
+project_name=
+for arg in "$@"; do
+  case "$arg" in
+    --langfuse)
+      [[ $start_langfuse == false ]] || usage
+      start_langfuse=true
+      ;;
+    ""|-*) usage ;;
+    *)
+      [[ -z $project_name ]] || usage
+      project_name=$arg
+      ;;
+  esac
+done
 
 for command in docker uv npm; do
   if ! command -v "$command" >/dev/null 2>&1; then
@@ -20,12 +36,20 @@ if [[ ! -f .env ]]; then
 fi
 
 compose=(docker compose)
-if (( $# == 1 )); then
-  compose+=(-p "$1")
+if [[ -n $project_name ]]; then
+  compose+=(-p "$project_name")
 fi
 
 set -m
 pids=()
+forget_pid() {
+  local pid
+  local remaining=()
+  for pid in "${pids[@]}"; do
+    [[ $pid == "$1" ]] || remaining+=("$pid")
+  done
+  pids=("${remaining[@]}")
+}
 cleanup() {
   local pid
   trap - EXIT INT TERM
@@ -54,6 +78,21 @@ npm --prefix web run dev -- --strictPort &
 web_pid=$!
 pids+=("$web_pid")
 
+langfuse_pid=
+if [[ $start_langfuse == true ]]; then
+  langfuse_dir=${CAREERSIGNAL_LANGFUSE_DIR:-"$PWD/../career-signal-langfuse"}
+  if [[ ! -f $langfuse_dir/docker-compose.yml || ! -f $langfuse_dir/.env ]]; then
+    printf 'Langfuse not started: expected docker-compose.yml and .env in %s. See docs/api-setup.md.\n' "$langfuse_dir" >&2
+  else
+    printf 'Starting optional Langfuse stack; CareerSignal will continue if it fails.\n'
+    docker compose --project-directory "$langfuse_dir" \
+      -f "$langfuse_dir/docker-compose.yml" -p career-signal-langfuse \
+      up -d --wait --wait-timeout 180 &
+    langfuse_pid=$!
+    pids+=("$langfuse_pid")
+  fi
+fi
+
 while true; do
   for service in api web; do
     if [[ $service == api ]]; then
@@ -75,17 +114,28 @@ while true; do
   if [[ -n $db_pid ]] && ! kill -0 "$db_pid" 2>/dev/null; then
     wait "$db_pid"
     status=$?
+    forget_pid "$db_pid"
     if (( status != 0 )); then
       printf 'Database services failed to start (status %s).\n' "$status" >&2
       exit "$status"
     fi
     db_pid=
-    pids=("$api_pid" "$web_pid")
     if ! uv run --env-file .env --no-sync python -m careersignal db-health; then
       printf 'Database is not ready. Check the selected project, .env, and migrations in README.md.\n' >&2
       exit 1
     fi
     printf 'Database is ready. API: http://127.0.0.1:8000/docs  Web: http://127.0.0.1:5173/  Studio: http://127.0.0.1:55300/\n'
+  fi
+  if [[ -n $langfuse_pid ]] && ! kill -0 "$langfuse_pid" 2>/dev/null; then
+    wait "$langfuse_pid"
+    status=$?
+    forget_pid "$langfuse_pid"
+    langfuse_pid=
+    if (( status != 0 )); then
+      printf 'Langfuse failed to start (status %s); CareerSignal remains available. See docs/api-setup.md.\n' "$status" >&2
+    else
+      printf 'Langfuse containers started. UI: http://127.0.0.1:3000/ (it may still be initializing).\n'
+    fi
   fi
   sleep 1
 done

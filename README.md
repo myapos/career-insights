@@ -40,6 +40,16 @@ different project, pass its name explicitly, for example:
 ./scripts/start-dev.sh careersignal-smoke
 ```
 
+To also start an existing, separately configured local Langfuse deployment:
+
+```sh
+./scripts/start-dev.sh --langfuse careersignal-smoke
+```
+
+Langfuse is optional and its startup failure does not stop CareerSignal. The
+launcher does not install Langfuse or enable tracing; see the
+[Langfuse setup and lifecycle guide](docs/api-setup.md#local-langfuse-observability).
+
 Ensure `CAREERSIGNAL_DATABASE_URL` in `.env` points to the selected project's
 database. The launcher checks database readiness but does not migrate, seed,
 provision roles, or directly start a provider sync. The API and web server may
@@ -54,6 +64,8 @@ schedule can also start syncs.
 Press Ctrl+C to stop the API and web server; Docker services keep running. To
 stop those services too, run `docker compose stop` (or
 `docker compose -p careersignal-smoke stop` for that example project).
+Langfuse is a separate Compose project and must be stopped separately using
+the [Langfuse instructions](docs/api-setup.md#local-langfuse-observability).
 See [individual services](#starting-and-stopping-individual-services) to run
 or stop each component separately.
 
@@ -289,7 +301,7 @@ job providers. Listings may be stale or incomplete. The assistant does not yet
 answer general market questions or search the web.
 
 The interpretation and title-selection evaluations use pytest to compare a
-configured cloud model with synthetic questions and fictional job titles. They
+selected model with synthetic questions and fictional job titles. They
 cover role families, locations, follow-ups, unsupported criteria, title variants,
 and cases with no relevant titles. Normal `pytest` runs collect
 but skip these cases. To run all backend tests including live model evaluation,
@@ -299,8 +311,8 @@ configure provider credentials in `.env` and run:
 uv run --env-file .env --no-sync pytest --live-model-evaluation
 ```
 
-The flag explicitly approves sending the synthetic cases to the configured
-cloud provider. To run only the evaluation and save a JUnit report:
+The flag explicitly approves sending the synthetic cases to the selected
+provider. To run only the evaluation and save a JUnit report:
 
 ```sh
 mkdir -p evaluation-reports
@@ -309,12 +321,21 @@ uv run --env-file .env --no-sync pytest tests/test_assistant_interpretation_eval
   --junitxml=evaluation-reports/assistant.xml -o junit_family=legacy
 ```
 
-The report includes each case's result, actual provider and model, elapsed
-request time, and dataset fingerprint. Title cases also report precision and
+Select a single provider with `--evaluation-provider=cloudflare`,
+`--evaluation-provider=openrouter`, or `--evaluation-provider=ollama`.
+For Ollama, set `CAREERSIGNAL_OLLAMA_BASE_URL` and
+`CAREERSIGNAL_EVALUATION_OLLAMA_MODEL` to an installed, tool-capable model.
+The default `cloud` preserves the normal Cloudflare-first fallback policy;
+the explicit single-provider choices do not use that fallback. OpenRouter's
+automatic model router may select different eligible models between calls, so
+use a specific eligible free model for a controlled comparison.
+
+The report includes each case's result, requested and actual provider, model,
+elapsed request time, dataset fingerprint, Git revision, and whether the
+working tree is clean, dirty, or unknown. Title cases also report precision and
 recall and require an exact set match. To compare providers or models, configure
-one at a time and save a separate report for each run; Cloudflare is preferred
-when both providers are enabled, and fallbacks are attributed in the title report.
-Compare identical cases and dataset fingerprints, and repeat runs; results can
+one at a time and save a separate report for each run. Compare the same clean
+revision, identical cases and dataset fingerprints, and repeat runs; results can
 vary. Latency includes network and gateway time and is not a
 controlled benchmark. JUnit reports may include test failure details; keep them
 local if they contain information you do not want to share.
