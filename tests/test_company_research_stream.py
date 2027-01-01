@@ -66,11 +66,17 @@ def test_should_authorize_and_sanitize_research_progress_stream() -> None:
 
 
 @pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
+@pytest.mark.parametrize("action", ["chat", "draft"])
 def test_should_stream_provisional_text_then_result_or_safe_error(
     monkeypatch: pytest.MonkeyPatch,
     fail: bool,
+    action: str,
 ) -> None:
-    from careersignal.company_research_api import CompanyResearchChatRequest
+    from careersignal import company_research_api
+    from careersignal.company_research_api import (
+        CompanyResearchChatRequest,
+        CompanyResearchDraftRequest,
+    )
     from careersignal.llm_gateway import _stream_callback
 
     service = CompanyResearchService()
@@ -93,6 +99,9 @@ def test_should_stream_provisional_text_then_result_or_safe_error(
         function()
 
     monkeypatch.setattr(asyncio, "to_thread", run_inline)
+    monkeypatch.setattr(
+        company_research_api, "session_account_id", lambda *_args: uuid4()
+    )
     dependency = MagicMock()
     router = create_company_research_router(
         service_getter=lambda: service,
@@ -100,12 +109,13 @@ def test_should_stream_provisional_text_then_result_or_safe_error(
         authenticated_read_database=dependency,
         configured_google_auth_getter=dependency,
         job_lookup_getter=dependency,
-        profile_lookup_getter=dependency,
+        profile_lookup_getter=lambda: lambda *_args: {"skills": ["Python"]},
     )
     endpoint = next(
         route.endpoint
         for route in router.routes
-        if isinstance(route, APIRoute) and route.path.endswith("/chat/stream")
+        if isinstance(route, APIRoute)
+        and route.path.endswith(f"/{action}/stream")
     )
     request = MagicMock(spec=Request)
     request.headers = {"origin": "http://127.0.0.1:5173"}
@@ -115,10 +125,42 @@ def test_should_stream_provisional_text_then_result_or_safe_error(
     }
 
     async def exercise() -> None:
-        payload = CompanyResearchChatRequest(
-            question="What does it do?", provider_approved=True
-        )
-        response = await endpoint(run_id, payload, request, uuid4(), "key")
+        if action == "chat":
+            payload = CompanyResearchChatRequest(
+                question="What does it do?", provider_approved=True
+            )
+            response = await endpoint(run_id, payload, request, uuid4(), "key")
+        else:
+            draft_payload = CompanyResearchDraftRequest(
+                source_ids=[],
+                profile_fields=["skills"],
+                provider_approved=True,
+            )
+            with pytest.raises(HTTPException) as csrf_error:
+                endpoint(
+                    run_id,
+                    draft_payload,
+                    request,
+                    dependency,
+                    uuid4(),
+                    "wrong",
+                )
+            assert csrf_error.value.status_code == 403
+            request.session["company_research_scope"] = "other"
+            with pytest.raises(HTTPException) as scope_error:
+                endpoint(
+                    run_id,
+                    draft_payload,
+                    request,
+                    dependency,
+                    uuid4(),
+                    "key",
+                )
+            assert scope_error.value.status_code == 404
+            request.session["company_research_scope"] = "browser-1"
+            response = endpoint(
+                run_id, draft_payload, request, dependency, uuid4(), "key"
+            )
         iterator = cast(Any, response.body_iterator)
         assert await asyncio.wait_for(anext(iterator), 3) == (
             'event: delta\ndata: "provisional"\n\n'

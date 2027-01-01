@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookmarkCheck, BookmarkPlus, RotateCw, Search } from '@lucide/vue'
+import { BookmarkCheck, BookmarkPlus, ExternalLink, RotateCw, Search } from '@lucide/vue'
 import IconButton from '@/shared/IconButton.vue'
 import DetailsDialog from '@/shared/DetailsDialog.vue'
 import type { Provider } from '@/api/types/responses'
@@ -10,7 +10,7 @@ import { companyWatchlist } from '@/features/watchlist/utils/companyWatchlist'
 const { isSaved, setSaved, storageError } = companyWatchlist
 const props = defineProps<{ jobId: string; providers?: Provider[] }>()
 const emit = defineEmits<{ close: [] }>()
-const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.jobId)
+const { detail, failed, sourceGroups, sourceLinks, loadDetail } = useJobEvidence(() => props.jobId)
 </script>
 
 <template>
@@ -19,28 +19,41 @@ const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.
     <template v-else-if="detail">
       <h3>{{ listingText(detail.job.title) }} · {{ detail.job.company ? listingText(detail.job.company) : 'Company unavailable' }}</h3>
       <div
-        v-if="detail.current_display?.eligibility_text || detail.job.company?.trim()"
+        v-if="detail.current_display?.eligibility_text || detail.job.company?.trim() || sourceLinks.length"
         class="job-meta-row"
       >
         <span v-if="detail.current_display?.eligibility_text" class="eligibility-text">
           Eligible locations: {{ listingText(detail.current_display.eligibility_text) }}
           · {{ providerName(detail.current_display.display_provider_id, providers) }}
         </span>
-        <span v-if="detail.job.company?.trim()" class="job-actions">
+        <span class="job-actions">
+          <template v-if="detail.job.company?.trim()">
+            <IconButton
+              :icon="isSaved(detail.job.company) ? BookmarkCheck : BookmarkPlus"
+              label="Save company to watchlist"
+              :tooltip="isSaved(detail.job.company) ? 'Remove company from watchlist' : 'Save company to watchlist'"
+              :aria-pressed="isSaved(detail.job.company)"
+              plain
+              @click="setSaved(detail.job.company, !isSaved(detail.job.company))"
+            />
+            <IconButton
+              :icon="Search"
+              label="Research company"
+              tooltip="Research company"
+              :href="`/company-research/${props.jobId}`"
+              class="research-link"
+              plain
+            />
+          </template>
           <IconButton
-            :icon="isSaved(detail.job.company) ? BookmarkCheck : BookmarkPlus"
-            label="Save company to watchlist"
-            :tooltip="isSaved(detail.job.company) ? 'Remove company from watchlist' : 'Save company to watchlist'"
-            :aria-pressed="isSaved(detail.job.company)"
-            plain
-            @click="setSaved(detail.job.company, !isSaved(detail.job.company))"
-          />
-          <IconButton
-            :icon="Search"
-            label="Research company"
-            tooltip="Research company"
-            :href="`/company-research/${props.jobId}`"
-            class="research-link"
+            v-for="source in sourceLinks"
+            :key="source.id"
+            :icon="ExternalLink"
+            :href="source.url"
+            :label="`View job on ${providerName(source.providerId, providers)} (opens in a new tab)`"
+            :tooltip="`View job on ${providerName(source.providerId, providers)}`"
+            target="_blank"
+            rel="noopener"
             plain
           />
         </span>
@@ -48,17 +61,8 @@ const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.
       <p v-if="storageError" role="alert">{{ storageError }}</p>
       <p v-if="!sourceGroups.length">No source listings are available.</p>
       <ul v-else class="source-list">
-        <li v-for="{ latest, history } in sourceGroups" :key="latest.id">
-          <a
-            v-if="safeLink(latest.source_url)"
-            :href="safeLink(latest.source_url)"
-            target="_blank"
-            rel="noopener"
-            :aria-label="`View on ${providerName(latest.provider_id, providers)} (opens in a new tab)`"
-          >
-            View on {{ providerName(latest.provider_id, providers) }}
-          </a>
-          <span v-else>{{ providerName(latest.provider_id, providers) }}</span>
+        <li v-for="{ latest, history } in sourceGroups" :key="latest.id"
+          :aria-label="`Source observations from ${providerName(latest.provider_id, providers)}`">
           <span class="source-date">Last observed {{ date(latest.observed_at) }}</span>
           <details v-if="history.length">
             <summary>Show history ({{ history.length }})</summary>
@@ -106,6 +110,8 @@ const { detail, failed, sourceGroups, loadDetail } = useJobEvidence(() => props.
 }
 .job-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: .15rem;
   color: var(--text);

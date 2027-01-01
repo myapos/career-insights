@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+import { MessageCircle } from '@lucide/vue'
+import IconButton from '@/shared/IconButton.vue'
 import { useDashboard } from '@/utils/useDashboard'
 import LoadingRows from '@/shared/LoadingRows.vue'
 import RetryAlert from '@/shared/RetryAlert.vue'
@@ -27,6 +30,7 @@ const isJobSearch = !isMarket && !isWatchlist && !isCandidate && !isAccount && !
 document.title = title
 const companyResearchJobId = window.location.pathname.split('/').filter(Boolean).at(-1) ?? ''
 const { theme, toggle } = useTheme()
+const jobAssistant = ref<InstanceType<typeof JobAssistant>>()
 void useAiPreference().load()
 
 function reloadAfterSignOut() {
@@ -54,6 +58,9 @@ function reloadAfterSignOut() {
   <main class="frame">
     <div v-if="!isCompanyResearch" class="page-heading">
       <h1>{{ isAccount ? 'Settings' : isCandidate ? 'Candidate profile' : isWatchlist ? 'Company watchlist' : isMarket ? 'Market intelligence' : 'Job market' }}</h1>
+      <span v-if="isJobSearch" class="mobile-assistant-entry">
+        <IconButton :icon="MessageCircle" label="Open job search assistant" align="end" plain @click="jobAssistant?.open($event)">Job assistant</IconButton>
+      </span>
       <RefreshControls v-if="isMarket" :providers="providers" @finished="refreshDashboard" />
     </div>
     <div v-if="isJobSearch" class="job-summary-row">
@@ -114,11 +121,12 @@ function reloadAfterSignOut() {
       :refresh-revision="refreshRevision"
     />
   </main>
-  <JobAssistant :providers="providers" />
+  <JobAssistant ref="jobAssistant" :providers="providers" />
 </template>
 
 <style scoped>
 .settings-page { display: grid; gap: 1rem; }
+.mobile-assistant-entry { display: none; }
 .appearance { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
 .appearance h2 { font-size: 1.15rem; margin: 0; }
 .frame {
@@ -213,13 +221,14 @@ main {
 }
 
 @media (max-width: 30rem) {
+  .mobile-assistant-entry { display: inline-flex; }
   .page-heading {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
   }
   .page-heading h1 { overflow-wrap: anywhere; }
-  .page-heading h1:has(+ .refresh-controls) {
+  .page-heading h1:has(+ .refresh-controls, + .mobile-assistant-entry) {
     font-size: clamp(1.25rem, 6vw, 2rem);
   }
   main {

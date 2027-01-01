@@ -12,6 +12,13 @@ describe('company research page', () => {
     state.ready.value = true
     state.loading.value = false
     state.error.value = ''
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+      if (!String(input).endsWith('/draft/stream')) return new Response('', { status: 503 })
+      const headers = init?.headers as Record<string, string>
+      const result = await api.postJsonWithCsrf('/company-research/runs/run-1/draft',
+        JSON.parse(String(init?.body)), 'csrf-token', { 'Idempotency-Key': headers['Idempotency-Key']! })
+      return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`)
+    })
   })
   afterEach(() => vi.restoreAllMocks())
 
@@ -36,6 +43,59 @@ describe('company research page', () => {
     }
   })
 
+  it('should display draft chunks before completion and copy only the validated preview', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [], draft: null,
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'csrf-token' })
+    vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue(ready)
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    vi.spyOn(window, 'fetch').mockImplementation(async (input) => {
+      if (!String(input).endsWith('/draft/stream')) return new Response('', { status: 503 })
+      return new Response(new ReadableStream({ start(value) { controller = value } }))
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelector('.draft-consent input')).not.toBeNull())
+      host.querySelector<HTMLInputElement>('.draft-consent input')!.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Create draft preview"]')!.click()
+      await vi.waitFor(() => expect(controller).toBeDefined())
+      controller.enqueue(new TextEncoder().encode('event: delta\ndata: "Dear Hiring Team"\n\n'))
+      await vi.waitFor(() => expect(host.querySelector('.streamed-text')?.textContent).toBe('Dear Hiring Team'))
+      expect(host.querySelector('[aria-label="Copy preview"]')).toBeNull()
+      expect(host.querySelector('.draft-text')).toBeNull()
+      const result = { ...ready, draft: {
+        text: 'Dear Hiring Team,\nA validated letter.', provider: 'fictional', model: 'fixture',
+        source_ids: [], profile_fields: ['skills'],
+      } }
+      controller.enqueue(new TextEncoder().encode(`event: complete\ndata: ${JSON.stringify(result)}\n\n`))
+      await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.draft-text')?.value).toBe(result.draft.text))
+      expect(host.querySelector('.streamed-text')).toBeNull()
+      const copy = host.querySelector<HTMLButtonElement>('[aria-label="Copy preview"]')!
+      expect(copy.closest('.draft-preview-actions')?.previousElementSibling).toBe(host.querySelector('.draft-text'))
+      copy.click()
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(result.draft.text))
+      await vi.waitFor(() => expect(host.querySelector('[aria-label="Copied"]')).not.toBeNull())
+      const preview = host.querySelector<HTMLTextAreaElement>('.draft-text')!
+      preview.value = 'Locally edited cover letter.'
+      preview.dispatchEvent(new Event('input'))
+      await nextTick()
+      copy.click()
+      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith('Locally edited cover letter.'))
+    } finally {
+      app.unmount()
+      host.remove()
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('should copy each sample evidence question', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
@@ -55,14 +115,76 @@ describe('company research page', () => {
     app.mount(host)
     try {
       await vi.waitFor(() => expect(host.querySelectorAll('[aria-label^="Copy sample question:"]')).toHaveLength(2))
+      const notes = host.querySelector('#research-question')?.nextElementSibling?.querySelector('.assistant-input-notes')
+      expect(notes?.textContent).toContain('Press Enter to ask')
+      expect(notes?.textContent).toContain('AI setting: Cloud')
+      expect(notes?.querySelector('a')?.getAttribute('href')).toBe('/account#ai-provider')
       host.querySelector<HTMLButtonElement>('[aria-label="Copy sample question: What does this company do?"]')!.click()
       host.querySelector<HTMLButtonElement>('[aria-label="Copy sample question: What recent developments are mentioned?"]')!.click()
       expect(writeText).toHaveBeenNthCalledWith(1, 'What does this company do?')
       expect(writeText).toHaveBeenNthCalledWith(2, 'What recent developments are mentioned?')
+      await vi.waitFor(() => expect(host.querySelector('[aria-label="Copied"]')).not.toBeNull())
     } finally {
       app.unmount()
       host.remove()
       Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('should keep older answers first and the latest streaming answer immediately above the composer', async () => {
+    const questionText = 'What does this company do?'
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], draft: null,
+      conversation: [
+        { question: questionText, answer: 'Oldest answer.' },
+        { question: questionText, answer: 'More recent answer.' },
+      ],
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'csrf-token' })
+    vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue(ready)
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    vi.spyOn(window, 'fetch').mockImplementation(async (input) => {
+      if (!String(input).endsWith('/chat/stream')) return new Response('', { status: 503 })
+      return new Response(new ReadableStream({ start(value) { controller = value } }))
+    })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(CompanyResearch, { jobId: 'job-1' })
+    app.mount(host)
+    try {
+      await vi.waitFor(() => expect(host.querySelectorAll('.turn')).toHaveLength(2))
+      const panel = host.querySelector('[aria-labelledby="conversation-heading"]')!
+      const form = panel.querySelector('form')!
+      const answers = () => Array.from(panel.querySelectorAll('.turn'), (turn) => turn.textContent)
+      expect(answers()[0]).toContain('Oldest answer.')
+      expect(answers()[1]).toContain('More recent answer.')
+      const question = host.querySelector<HTMLTextAreaElement>('#research-question')!
+      question.value = questionText
+      question.dispatchEvent(new Event('input'))
+      panel.querySelector<HTMLInputElement>('.cloud-consent input')!.click()
+      await nextTick()
+      panel.querySelector<HTMLButtonElement>('[aria-label="Ask about the evidence"]')!.click()
+      await vi.waitFor(() => expect(controller).toBeDefined())
+      controller.enqueue(new TextEncoder().encode('event: delta\ndata: "Newest partial answer."\n\n'))
+      await vi.waitFor(() => expect(panel.querySelectorAll('.turn')).toHaveLength(3))
+      expect(answers()[0]).toContain('Oldest answer.')
+      expect(answers()[1]).toContain('More recent answer.')
+      expect(answers()[2]).toContain('Newest partial answer.')
+      expect(form.previousElementSibling).toBe(panel.querySelector('.turn[role="status"]'))
+      const result = { ...ready, conversation: [
+        ...ready.conversation, { question: questionText, answer: 'Newest validated answer.' },
+      ] }
+      controller.enqueue(new TextEncoder().encode(`event: complete\ndata: ${JSON.stringify(result)}\n\n`))
+      await vi.waitFor(() => expect(answers()[2]).toContain('Newest validated answer.'))
+      expect(panel.querySelectorAll('.turn')).toHaveLength(3)
+      expect(answers()[0]).toContain('Oldest answer.')
+      expect(answers()[1]).toContain('More recent answer.')
+      expect(form.previousElementSibling).toBe(panel.querySelectorAll('.turn')[2])
+      expect(panel.querySelector('.turn[role="status"]')).toBeNull()
+    } finally {
+      app.unmount()
+      host.remove()
     }
   })
 
@@ -79,9 +201,9 @@ describe('company research page', () => {
     }
     const post = vi.spyOn(api, 'postJsonWithCsrf').mockResolvedValue(ready)
     vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
-      if (!String(input).endsWith('/chat/stream')) return new Response('', { status: 503 })
+      if (!/\/(chat|draft)\/stream$/.test(String(input))) return new Response('', { status: 503 })
       const headers = init?.headers as Record<string, string>
-      const result = await post('/company-research/runs/run-1/chat', JSON.parse(String(init?.body)), 'csrf-token', {
+      const result = await post(String(input).replace('/api/v1', '').replace('/stream', ''), JSON.parse(String(init?.body)), 'csrf-token', {
         'Idempotency-Key': headers['Idempotency-Key']!,
       })
       return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`)
@@ -391,9 +513,9 @@ describe('company research page', () => {
         ],
       })
     vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
-      if (!String(input).endsWith('/chat/stream')) return new Response('', { status: 503 })
+      if (!/\/(chat|draft)\/stream$/.test(String(input))) return new Response('', { status: 503 })
       const headers = init?.headers as Record<string, string>
-      const result = await post('/company-research/runs/run-1/chat', JSON.parse(String(init?.body)), 'csrf-token', {
+      const result = await post(String(input).replace('/api/v1', '').replace('/stream', ''), JSON.parse(String(init?.body)), 'csrf-token', {
         'Idempotency-Key': headers['Idempotency-Key']!,
       })
       return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`)

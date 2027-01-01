@@ -7,7 +7,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -28,7 +28,7 @@ from fastapi import (
     Query,
     Request,
 )
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from psycopg import Connection
 from pydantic import (
     BaseModel,
@@ -132,6 +132,7 @@ from careersignal.read_models import (
     market_skill_relationships,
 )
 from careersignal.refresh import RefreshCoordinator, RefreshRun
+from careersignal.response_stream import response_stream
 
 company_research_http_client = httpx.Client()
 company_research_ollama_client = httpx.Client(
@@ -1205,13 +1206,40 @@ def assistant_search(
     request: Request,
     idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
 ) -> dict[str, object]:
-    """Plan one read-only job search; never accept model-supplied SQL."""
+    return perform_assistant_search(payload, request, idempotency_key)
+
+
+@app.post("/api/v1/assistant/search/stream")
+def stream_assistant_search(
+    payload: AssistantSearchRequest,
+    request: Request,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> StreamingResponse:
+    require_assistant_origin(request)
+    return response_stream(
+        lambda publish: perform_assistant_search(
+            payload, request, idempotency_key, publish
+        )
+    )
+
+
+def require_assistant_origin(request: Request) -> None:
     origin = request.headers.get("origin", "")
     allowed_origin = os.getenv(
         "CAREERSIGNAL_WEB_ORIGIN", "http://127.0.0.1:5173"
     ).rstrip("/")
     if origin.rstrip("/") != allowed_origin:
         raise HTTPException(403, "Assistant requests require the local UI")
+
+
+def perform_assistant_search(
+    payload: AssistantSearchRequest,
+    request: Request,
+    idempotency_key: UUID,
+    progress: Callable[[str], None] = lambda _text: None,
+) -> dict[str, object]:
+    """Plan one read-only job search; never accept model-supplied SQL."""
+    require_assistant_origin(request)
     cloudflare_settings = CloudflareSettings(
         account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
         api_token=os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
@@ -1291,6 +1319,7 @@ def assistant_search(
                     job_evidence=current_job_evidence,
                     plan=plan_job_search,
                     planned=trace.planned,
+                    progress=progress,
                 ),
             )
             trace.completed(result)

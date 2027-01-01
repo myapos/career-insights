@@ -277,6 +277,15 @@ sequenceDiagram
     UI-->>User: Display filters, results, judgments, and provider/model
 ```
 
+The assistant UI receives stage updates and validated batch rationales over a
+POST event stream, marking them provisional until the entire search succeeds.
+Raw model tool JSON is not displayed. Final filters, distinct-job counts, and
+attribution retain the existing contract; errors clear partial output.
+Research answers and cover-letter generation/edits similarly stream provisional
+plain text, separate from completed conversation turns and editable drafts.
+See [ADR 0030](adr/0030-research-execution-stream.md) and
+[ADR 0032](adr/0032-assistant-semantic-intent.md).
+
 The assistant-search routing order is:
 
 1. If Ollama is selected, use the configured server and selected installed model, with explicit server-sharing approval. Never fall back to cloud. Tool-call support is validated by the request and its response, not guaranteed by the model catalog.

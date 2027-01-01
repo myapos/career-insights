@@ -1,6 +1,6 @@
 import type { Ref } from 'vue'
 
-export function useDialogBackdrop(dialog: Ref<HTMLDialogElement | undefined>) {
+export function useDialogBackdrop(dialog: Ref<HTMLDialogElement | undefined>, requestClose: () => void) {
   let pointerStartedOnBackdrop = false
 
   function isBackdrop(event: MouseEvent) {
@@ -22,7 +22,7 @@ export function useDialogBackdrop(dialog: Ref<HTMLDialogElement | undefined>) {
   function closeFromBackdrop(event: MouseEvent) {
     const shouldClose = pointerStartedOnBackdrop && isBackdrop(event)
     pointerStartedOnBackdrop = false
-    if (shouldClose) dialog.value?.close()
+    if (shouldClose) requestClose()
   }
 
   return { rememberBackdrop, forgetBackdrop, closeFromBackdrop }

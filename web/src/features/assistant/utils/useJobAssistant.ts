@@ -1,6 +1,7 @@
 import { nextTick, ref } from 'vue'
-import { ApiError, postJson } from '@/api/client'
+import { ApiError, postJsonStream } from '@/api/client'
 import { useInferenceProvider } from '@/shared/utils/useInferenceProvider'
+import { useProgressiveResponse } from '@/shared/utils/useProgressiveResponse'
 import type { AssistantTurn, SearchResponse } from '@/features/assistant/types/assistant'
 
 export function useJobAssistant() {
@@ -13,6 +14,8 @@ export function useJobAssistant() {
   const error = ref('')
   const retryAvailable = ref(false)
   const turns = ref<AssistantTurn[]>([])
+  const progressiveResponse = useProgressiveResponse()
+  const provisionalAnswer = progressiveResponse.text
   const selectedJob = ref<string>()
   let detailsTrigger: HTMLElement | null = null
 
@@ -36,6 +39,7 @@ export function useJobAssistant() {
     busy.value = true
     error.value = ''
     retryAvailable.value = false
+    const { signal, onDelta } = progressiveResponse.start()
     try {
       const seen = new Set<string>()
       const questions = [...turns.value.map((turn) => turn.question), text]
@@ -51,12 +55,14 @@ export function useJobAssistant() {
       const providerOptions = provider.value === 'ollama'
         ? { provider: 'ollama', model: model.value, local_approved: true, cloud_approved: false, listing_sharing_approved: true }
         : { cloud_approved: true, title_cloud_approved: true, listing_sharing_approved: true }
-      const result = await postJson<SearchResponse>('/assistant/search', {
+      const result = await postJsonStream<SearchResponse>('/assistant/search/stream', {
         questions, ...providerOptions,
-      }, { 'Idempotency-Key': crypto.randomUUID() })
+      }, { 'Idempotency-Key': crypto.randomUUID() }, onDelta, signal)
+      if (signal.aborted) return
       turns.value.push({ question: text, result })
       question.value = ''
     } catch (reason) {
+      if (signal.aborted) return
       error.value = reason instanceof Error ? reason.message : 'Search failed. Please try again.'
       retryAvailable.value = reason instanceof TypeError ||
         (reason instanceof ApiError && (
@@ -64,11 +70,13 @@ export function useJobAssistant() {
           (reason.status === 409 && reason.message === 'Job listings changed during matching; try again.')
         ))
     } finally {
+      progressiveResponse.clear()
       busy.value = false
     }
   }
 
   function clear() {
+    progressiveResponse.abort()
     turns.value = []
     question.value = ''
     error.value = ''
@@ -89,6 +97,7 @@ export function useJobAssistant() {
     error,
     retryAvailable,
     turns,
+    provisionalAnswer,
     selectedJob,
     openDetails,
     closeDetails,

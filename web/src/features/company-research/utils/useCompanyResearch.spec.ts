@@ -208,6 +208,8 @@ describe('useCompanyResearch', () => {
         profile_fields: ['skills'],
       },
       'csrf-token',
+      expect.any(Function),
+      expect.any(AbortSignal),
     )
     expect(research.canDraft.value).toBe(false)
     research.draftInstruction.value = 'Make it shorter and remove the final paragraph.'
@@ -222,6 +224,8 @@ describe('useCompanyResearch', () => {
         current_text: 'Dear Fictional Labs...',
       },
       'csrf-token',
+      expect.any(Function),
+      expect.any(AbortSignal),
     )
     expect(research.draftInstruction.value).toBe('')
     let finishEdit!: (value: object) => void
@@ -476,6 +480,42 @@ describe('useCompanyResearch', () => {
     await pending
     expect(research.run.value?.draft?.text).toBe('New draft')
     expect(research.run.value?.conversation[0]?.answer).toBe('Answer')
+  })
+
+  it('should stream draft edits separately and preserve the previous preview on failure', async () => {
+    let delta!: (text: string) => void
+    let fail!: (reason: Error) => void
+    const ready = {
+      run_id: 'run-1', status: 'ready', provider: 'tavily',
+      sources: [], evidence: [], conversation: [],
+      draft: { text: 'Previous preview', provider: 'cloud', model: 'fixture', source_ids: [], profile_fields: ['skills'] },
+    }
+    const api = {
+      session: vi.fn().mockResolvedValue({ enabled: true, authenticated: true, csrf_token: 'token' }),
+      create: vi.fn().mockResolvedValue(ready),
+      approveSearch: vi.fn(), approveSources: vi.fn(), chat: vi.fn(),
+      draft: vi.fn().mockImplementation((_id, _payload, _csrf, onDelta) => {
+        delta = onDelta
+        return new Promise((_resolve, reject) => { fail = reject })
+      }),
+      cancel: vi.fn(), retry: vi.fn(),
+    }
+    const research = useCompanyResearch(() => 'job-1', api)
+    await research.create()
+    research.draftText.value = 'Previous preview'
+    research.draftInstruction.value = 'Make it shorter'
+    research.cloudDraftConsent.value = true
+    const pending = research.editDraft()
+    delta('Dear ')
+    delta('Hiring Team')
+    expect(research.provisionalDraft.value).toBe('Dear Hiring Team')
+    expect(research.draftText.value).toBe('Previous preview')
+    fail(new ApiError(503, 'Invalid draft'))
+    await pending
+    expect(research.provisionalDraft.value).toBe('')
+    expect(research.draftText.value).toBe('Previous preview')
+    expect(research.draftInstruction.value).toBe('Make it shorter')
+    expect(research.error.value).toBe('Invalid draft')
   })
 
   it('explains a lost run and prevents repeated chat requests', async () => {

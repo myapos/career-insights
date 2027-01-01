@@ -189,6 +189,7 @@ class SearchDependencies:
     plan: Planner
     job_evidence: JobEvidence
     planned: Callable[[bool], None] = lambda _semantic: None
+    progress: Callable[[str], None] = lambda _text: None
 
 
 @dataclass(frozen=True)
@@ -471,6 +472,12 @@ def evaluate_listings(
                 "fallback_reason": result.fallback_reason,
             }
         )
+        for item in sorted(proposed, key=lambda judgment: judgment.id):
+            job = batch[item.id]
+            dependencies.progress(
+                f"{job['title']} at {job['company']}: "
+                f"{item.verdict.replace('_', ' ')} - {item.rationale}\n"
+            )
     return judgments, models
 
 
@@ -572,9 +579,11 @@ def search_jobs(
 ) -> dict[str, object]:
     """Run the search stages in order and return the API result."""
     try:
+        dependencies.progress("Interpreting your search...\n")
         plan = interpret_filters(context, dependencies)
         filters = plan.filters
         dependencies.planned(bool(filters.semantic_intent))
+        dependencies.progress("Search interpreted. Finding stored jobs...\n")
         job_filters = JobFilters(
             company_query=filters.query,
             skill=filters.skill,
@@ -587,6 +596,7 @@ def search_jobs(
         selected_titles: list[str] | None = None
         role_matching: dict[str, object] | None = None
         if filters.role:
+            dependencies.progress("Matching candidate job titles...\n")
             titles = find_candidate_titles(job_filters, dependencies)
             selected_titles, models = select_titles(
                 titles, filters.role, context, dependencies
@@ -598,6 +608,7 @@ def search_jobs(
             }
         semantic_evaluation: dict[str, object] | None = None
         if filters.semantic_intent:
+            dependencies.progress("Evaluating listing evidence...\n")
             total, jobs, semantic_evaluation = semantic_search(
                 replace(job_filters, selected_titles=selected_titles),
                 filters.semantic_intent,
@@ -609,6 +620,7 @@ def search_jobs(
             total, jobs = query_current_jobs(
                 job_filters, selected_titles, titles, dependencies
             )
+        dependencies.progress("Search validated. Preparing results...\n")
     except ValueError as error:
         raise InvalidModelResponse from error
     return {

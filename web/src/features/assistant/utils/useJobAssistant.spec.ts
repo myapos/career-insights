@@ -10,6 +10,8 @@ describe('job assistant', () => {
     state.preference.value = { provider: 'cloud', model: '' }
     state.ready.value = true
     state.loading.value = false
+    vi.spyOn(api, 'postJsonStream').mockImplementation((path, data, headers) =>
+      api.postJson(path.replace('/stream', ''), data, headers))
   })
   afterEach(() => vi.restoreAllMocks())
 
@@ -164,5 +166,28 @@ describe('job assistant', () => {
       title_cloud_approved: true,
       listing_sharing_approved: true,
     })
+  })
+
+  it('should show incremental text without publishing a turn and discard it on failure', async () => {
+    let fail!: (reason: Error) => void
+    let delta!: (text: string) => void
+    vi.spyOn(api, 'postJsonStream').mockImplementation((_path, _data, _headers, onDelta) => {
+      delta = onDelta
+      return new Promise((_resolve, reject) => { fail = reject })
+    })
+    const state = useJobAssistant()
+    state.question.value = 'Python jobs'
+    state.consent.value = true
+    const pending = state.search()
+    delta('Interpreted.\n')
+    delta('First listing judgment.')
+    expect(state.provisionalAnswer.value).toBe('Interpreted.\nFirst listing judgment.')
+    expect(state.turns.value).toHaveLength(0)
+    fail(new api.ApiError(409, 'Job listings changed during matching; try again.'))
+    await pending
+    expect(state.provisionalAnswer.value).toBe('')
+    expect(state.turns.value).toHaveLength(0)
+    expect(state.question.value).toBe('Python jobs')
+    expect(state.retryAvailable.value).toBe(true)
   })
 })

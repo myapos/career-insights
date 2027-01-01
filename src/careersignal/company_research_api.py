@@ -35,6 +35,7 @@ from careersignal.llm_gateway import (
     CloudflareSettings,
     research_response_stream,
 )
+from careersignal.response_stream import response_stream
 
 Database = Connection[tuple[object, ...]]
 logger = logging.getLogger(__name__)
@@ -451,6 +452,43 @@ def create_company_research_router(
             Header(alias="X-CSRF-Token"),
         ] = None,
     ) -> dict[str, object]:
+        profile = prepare_draft(payload, request, database, x_csrf_token)
+        return generate_draft(
+            run_id, payload, request, idempotency_key, profile
+        )
+
+    @router.post("/runs/{run_id}/draft/stream")
+    def stream_draft(
+        run_id: UUID,
+        payload: CompanyResearchDraftRequest,
+        request: Request,
+        database: CandidateReadDatabase,
+        idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+        x_csrf_token: Annotated[
+            str | None, Header(alias="X-CSRF-Token")
+        ] = None,
+    ) -> StreamingResponse:
+        profile = prepare_draft(payload, request, database, x_csrf_token)
+        scope = company_research_scope(request)
+        try:
+            service_getter().observation_snapshot(scope=scope, run_id=run_id)
+        except RunNotFound as error:
+            raise HTTPException(404, str(error)) from None
+
+        def perform(publish: Callable[[str], None]) -> dict[str, object]:
+            with research_response_stream(publish):
+                return generate_draft(
+                    run_id, payload, request, idempotency_key, profile
+                )
+
+        return response_stream(perform)
+
+    def prepare_draft(
+        payload: CompanyResearchDraftRequest,
+        request: Request,
+        database: Database,
+        x_csrf_token: str | None,
+    ) -> dict[str, object]:
         require_company_research_origin(request)
         require_csrf(request, x_csrf_token)
         account_id = session_account_id(
@@ -478,6 +516,15 @@ def create_company_research_router(
                 422,
                 "Select at least one locally reviewed profile field.",
             )
+        return selected_profile
+
+    def generate_draft(
+        run_id: UUID,
+        payload: CompanyResearchDraftRequest,
+        request: Request,
+        idempotency_key: UUID,
+        selected_profile: dict[str, object],
+    ) -> dict[str, object]:
         try:
             service = service_getter()
             scope = company_research_scope(request)
