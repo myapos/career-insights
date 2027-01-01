@@ -1434,6 +1434,99 @@ class SemanticHarness:
         )
 
 
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
+def test_should_stream_search_updates_and_only_complete_validated_results(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    import asyncio
+
+    rows = [listing("frontend engineer")]
+    harness = SemanticHarness(
+        monkeypatch, {"semantic_intent": "related to AI"}, rows
+    )
+    if fail:
+        harness.raw_judgments = "private invalid model output"
+    payload = api.AssistantSearchRequest(
+        questions=["AI jobs"],
+        cloud_approved=True,
+        listing_sharing_approved=True,
+    )
+    key = uuid4()
+
+    async def exercise() -> None:
+        response = api.stream_assistant_search(payload, request(), key)
+        frames = [str(frame) async for frame in response.body_iterator]
+        assert frames[0].startswith("event: delta\n")
+        assert "Interpreting your search" in frames[0]
+        assert "Evaluating listing evidence" in "".join(frames)
+        if fail:
+            assert frames[-1].startswith("event: error\n")
+            assert '"status": 503' in frames[-1]
+            assert "private invalid model output" not in "".join(frames)
+            assert not any("event: complete" in frame for frame in frames)
+        else:
+            assert any("Synthetic judgment." in frame for frame in frames[:-1])
+            assert frames[-1].startswith("event: complete\n")
+            result = json.loads(frames[-1].split("data: ", 1)[1])
+            assert result["total"] == 1
+            assert result["semantic_evaluation"]["match_count"] == 1
+        duplicate = api.stream_assistant_search(payload, request(), key)
+        repeated = [str(frame) async for frame in duplicate.body_iterator]
+        assert '"status": 409' in repeated[-1]
+        assert "already submitted" in repeated[-1]
+
+    asyncio.run(exercise())
+
+
+def test_should_stream_a_validated_batch_before_the_next_batch_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+
+    harness = SemanticHarness(
+        monkeypatch,
+        {"semantic_intent": "related to AI"},
+        [listing(f"Engineer {index}") for index in range(21)],
+    )
+    release = threading.Event()
+    original_model = harness.model
+
+    def model(
+        settings: object, questions: list[str], **kwargs: object
+    ) -> ToolResult:
+        if kwargs.get("evaluation") and harness.evaluations:
+            assert release.wait(3), "The first batch was not streamed"
+        return original_model(settings, questions, **kwargs)
+
+    monkeypatch.setattr(api, "plan_job_search", model)
+
+    async def exercise() -> None:
+        response = api.stream_assistant_search(
+            api.AssistantSearchRequest(
+                questions=["AI jobs"],
+                cloud_approved=True,
+                listing_sharing_approved=True,
+            ),
+            request(),
+            uuid4(),
+        )
+        iterator = aiter(response.body_iterator)
+        try:
+            while True:
+                frame = str(await asyncio.wait_for(anext(iterator), 3))
+                assert "event: complete" not in frame
+                if "Synthetic judgment." in frame:
+                    break
+        finally:
+            release.set()
+        frames = [str(frame) async for frame in iterator]
+        assert frames[-1].startswith("event: complete\n")
+        assert len(harness.evaluations) == 2
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     ("question", "intent"),
     [

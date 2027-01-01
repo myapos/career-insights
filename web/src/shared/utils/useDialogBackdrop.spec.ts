@@ -11,7 +11,7 @@ describe('job detail backdrop', () => {
     vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 100))
     const close = vi.fn()
     dialog.close = close
-    const backdrop = useDialogBackdrop(ref(dialog))
+    const backdrop = useDialogBackdrop(ref(dialog), close)
     dialog.addEventListener('pointerdown', backdrop.rememberBackdrop)
     dialog.addEventListener('pointercancel', backdrop.forgetBackdrop)
     dialog.addEventListener('click', backdrop.closeFromBackdrop)

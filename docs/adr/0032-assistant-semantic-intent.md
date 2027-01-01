@@ -94,6 +94,18 @@ calls, and repeating it repeats them. A broad semantic request over more than
 The planner's classification is itself probabilistic. The applied filters and
 semantic intent are shown to the user, and live evaluation remains opt-in.
 
+### Incremental search display (2027-01-01)
+
+The UI consumes a POST event stream for the same consented, origin-restricted,
+idempotent read-only search. Structured tool arguments are not natural-language
+answers and are never displayed as raw partial JSON. Instead, actual search
+stages emit text updates and completed, validated judgment batches emit
+provisional listing rationales. These remain separate from final results:
+the full candidate-set recheck and result validation still gate publication.
+An error clears the provisional display, retains the question, and preserves
+the existing HTTP error status and manual-retry policy. No streamed text is
+added to logs or model-call traces. The non-streaming API remains available.
+
 ## Alternatives considered
 
 - Keyword, regex, or phrase mappings: rejected as topic-specific.

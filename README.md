@@ -250,6 +250,26 @@ attribution, not title text. Expired entries cannot be reused and are removed
 on later cache activity. Larger batches can affect model accuracy and consume
 more tokens per request.
 
+### Chat input tips
+
+On phones, use **Job assistant** beside the **Job market** heading or the
+floating launcher. Both open the same conversation and preserve unsent text.
+
+Job search, company research, and cover-letter instruction inputs include a
+borderless **Chat input help** icon. It opens a modal summarizing shortcuts,
+available icon actions, and practical tips for clear questions and edits.
+
+Job details, sync details, and chat-help modals fade in and out, including
+their backdrops. Animations are disabled when reduced motion is preferred.
+The job-assistant panel uses the same fade timing; closing restores focus
+after the fade and keeps the conversation available when reopened.
+
+Press Enter to submit an enabled request, or Shift+Enter for a new line.
+On the first line, Up recalls the latest history entry and then older entries.
+On the last line, Down browses newer entries and eventually restores unsent
+text. Arrow shortcuts require no selection or modifier keys. Keep requests
+specific, refine them with follow-ups, and verify completed answers and drafts.
+
 ### Search order
 
 The backend implementation is organized as named stages in

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '@/api/client'
 import JobAssistant from '@/features/assistant/JobAssistant.vue'
@@ -12,8 +12,75 @@ describe('job assistant panel', () => {
     state.ready.value = true
     state.loading.value = false
     state.error.value = ''
+    vi.spyOn(api, 'postJsonStream').mockImplementation((path, data, headers) =>
+      api.postJson(path.replace('/stream', ''), data, headers))
   })
   afterEach(() => vi.restoreAllMocks())
+
+  function holdExitTransition() {
+    const computedStyle = window.getComputedStyle.bind(window)
+    const style = document.createElement('div').style
+    style.transitionDuration = '1s'
+    style.transitionDelay = '0s'
+    style.transitionProperty = 'opacity'
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(element =>
+      element.classList.contains('assistant-fade-leave-active') ? style : computedStyle(element))
+  }
+
+  it.each(['button', 'Escape'])('should restore the launcher after the panel fade ends when closed by %s', async action => {
+    holdExitTransition()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp(JobAssistant)
+    app.mount(host)
+    try {
+      host.querySelector<HTMLButtonElement>('.launcher')!.click()
+      await nextTick()
+      const input = host.querySelector<HTMLTextAreaElement>('textarea')!
+      input.value = 'Unsent search'
+      input.dispatchEvent(new Event('input'))
+      if (action === 'button') host.querySelector<HTMLButtonElement>('[aria-label="Close assistant"]')!.click()
+      else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      const panel = host.querySelector('.chat')!
+      await vi.waitFor(() => expect(panel.classList.contains('assistant-fade-leave-to')).toBe(true))
+      expect(panel.hasAttribute('inert')).toBe(true)
+      expect(host.querySelector('.launcher')).toBeNull()
+      panel.dispatchEvent(new Event('transitionend', { bubbles: true }))
+      await vi.waitFor(() => expect(host.querySelector('.launcher')).not.toBeNull())
+      expect(host.querySelector('.chat')).toBeNull()
+      expect(document.activeElement).toBe(host.querySelector('.launcher'))
+      host.querySelector<HTMLButtonElement>('.launcher')!.click()
+      await nextTick()
+      expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Unsent search')
+    } finally { app.unmount(); host.remove() }
+  })
+
+  it('should preserve input focus when reopened before the exit fade finishes', async () => {
+    holdExitTransition()
+    const assistant = ref<InstanceType<typeof JobAssistant>>()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () => h('div', [
+        h('button', { onClick: (event: MouseEvent) => assistant.value?.open(event) }, 'Open assistant'),
+        h(JobAssistant, { ref: assistant }),
+      ]),
+    })
+    app.mount(host)
+    try {
+      const entry = host.querySelector<HTMLButtonElement>('button')!
+      entry.click()
+      await nextTick()
+      host.querySelector<HTMLButtonElement>('[aria-label="Close assistant"]')!.click()
+      await nextTick()
+      entry.click()
+      await nextTick()
+      await vi.waitFor(() => expect(host.querySelectorAll('.chat')).toHaveLength(1))
+      expect(host.querySelector('.chat')?.hasAttribute('inert')).toBe(false)
+      expect(document.activeElement).toBe(host.querySelector('textarea'))
+      expect(host.querySelector('.launcher')).toBeNull()
+    } finally { app.unmount(); host.remove() }
+  })
 
   it('should copy the example search', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -30,6 +97,7 @@ describe('job assistant panel', () => {
       await nextTick()
       host.querySelector<HTMLButtonElement>('[aria-label="Copy example search"]')!.click()
       await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('Find remote Python jobs in USA'))
+      await vi.waitFor(() => expect(host.querySelector('[aria-label="Copied"]')).not.toBeNull())
     } finally {
       app.unmount()
       host.remove()
@@ -53,6 +121,10 @@ describe('job assistant panel', () => {
       expect(host.querySelector('a[href="/account#ai-provider"]')).not.toBeNull()
       expect(host.textContent).toContain('AI setting: Ollama / fixture')
       expect(host.textContent).toContain('Change in Settings')
+      const notes = host.querySelector('textarea')?.nextElementSibling?.querySelector('.assistant-input-notes')
+      expect(notes?.textContent).toContain('Press Enter to send')
+      expect(notes?.textContent).toContain('AI setting: Ollama / fixture')
+      expect(notes?.querySelector('a')?.getAttribute('href')).toBe('/account#ai-provider')
       expect(host.querySelector('select')).toBeNull()
       expect(host.textContent).toContain('the configured Ollama server')
       const question = host.querySelector<HTMLTextAreaElement>('textarea')!
@@ -112,7 +184,7 @@ describe('job assistant panel', () => {
       question.dispatchEvent(shiftEnter)
       expect(shiftEnter.defaultPrevented).toBe(false)
       expect(host.textContent).toContain(
-        'Press Enter to search; use Shift+Enter for a new line.',
+        'Press Enter to send; use Shift+Enter for a new line.',
       )
     } finally {
       app.unmount()
@@ -262,7 +334,7 @@ describe('job assistant panel', () => {
       expect(consents).toHaveLength(1)
       expect(search.closest('.assistant-input-footer')).not.toBeNull()
       expect(search.closest('.icon-control')?.closest('.assistant-input-footer')?.textContent)
-        .toContain('Press Enter to search')
+        .toContain('Press Enter to send')
       expect(clear.closest('.actions')).not.toBeNull()
       expect(clear.classList.contains('delete-action')).toBe(true)
       expect(search.disabled).toBe(true)
@@ -301,9 +373,7 @@ describe('job assistant panel', () => {
       expect(clear.disabled).toBe(true)
       expect(consent.checked).toBe(true)
       question.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      await nextTick()
-      await nextTick()
-      expect(document.activeElement?.getAttribute('aria-label')).toBe('Open job search assistant')
+      await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Open job search assistant'))
     } finally {
       app.unmount()
       host.remove()
@@ -369,11 +439,10 @@ describe('job assistant panel', () => {
       expect(dialog.textContent).toContain('Eligible locations: Canada')
       expect(dialog.querySelector<HTMLAnchorElement>('.research-link')?.getAttribute('href')).toBe('/company-research/job-2')
       expect(dialog.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe('https://example.test/jobs/2')
-      expect(dialog.textContent).toContain('View on Example Feed')
+      expect(dialog.querySelector('a[target="_blank"]')?.getAttribute('aria-label'))
+        .toBe('View job on Example Feed (opens in a new tab)')
       dialog.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click()
-      await nextTick()
-      await nextTick()
-      expect(host.querySelector('dialog')).toBeNull()
+      await vi.waitFor(() => expect(host.querySelector('dialog')).toBeNull())
       expect(document.activeElement).toBe(result)
       expect(host.textContent).toContain('2 matching stored listings')
 

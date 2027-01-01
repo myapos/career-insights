@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { get } from '@/api/client'
 import type { JobDetail } from '@/api/types/responses'
+import { safeLink } from '@/shared/utils/display'
 
 export function useJobEvidence(jobId: () => string) {
   const detail = ref<JobDetail>()
@@ -20,6 +21,10 @@ export function useJobEvidence(jobId: () => string) {
     }
     return Array.from(groups.values(), ([latest, ...history]) => ({ latest, history }))
   })
+  const sourceLinks = computed(() => sourceGroups.value.flatMap(({ latest }) => {
+    const url = safeLink(latest.source_url)
+    return url ? [{ id: latest.id, providerId: latest.provider_id, url }] : []
+  }))
 
   async function loadDetail() {
     const request = ++detailRequest
@@ -35,5 +40,5 @@ export function useJobEvidence(jobId: () => string) {
 
   watch(jobId, loadDetail, { immediate: true })
 
-  return { detail, failed, sourceGroups, loadDetail }
+  return { detail, failed, sourceGroups, sourceLinks, loadDetail }
 }

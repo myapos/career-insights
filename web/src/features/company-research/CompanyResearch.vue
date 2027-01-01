@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { Copy, FileSearch, FileText, LogIn, RotateCw, Search, Send, Trash2 } from '@lucide/vue'
 import IconButton from '@/shared/IconButton.vue'
+import StatusToast from '@/shared/StatusToast.vue'
+import { useClipboard } from '@/shared/utils/useClipboard'
 import AssistantInput from '@/shared/AssistantInput.vue'
 import ResearchText from '@/features/company-research/ResearchText.vue'
 import { useCompanyResearch } from '@/features/company-research/utils/useCompanyResearch'
@@ -10,7 +12,7 @@ import { listingText, safeLink } from '@/shared/utils/display'
 
 const props = defineProps<{ jobId: string }>()
 const {
-  run, csrfToken, provisionalAnswer, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, showSignIn, runUnavailable, question, newQuery, cloudAnswerConsent,
+  run, csrfToken, provisionalAnswer, provisionalDraft, generationRouting, authenticated, loading, chatLoading, draftLoading, generatingDraft, editingDraft, error, showSignIn, runUnavailable, question, newQuery, cloudAnswerConsent,
   selectedSourceIds, allSourcesSelected, someSourcesSelected,
   profileFields, selectedProfileFields, allProfileFieldsSelected, someProfileFieldsSelected,
   cloudDraftConsent, draftText, draftInstruction, draftInstructionHistory, canChat, canDraft, canEditDraft,
@@ -27,12 +29,7 @@ const { events: executionEvents, connection: executionConnection, retry: retryEx
 
 const copyText = computed(() => draftText.value)
 const questionHistory = computed(() => run.value?.conversation.map((turn) => turn.question) ?? [])
-async function copyDraft() {
-  await navigator.clipboard.writeText(copyText.value)
-}
-async function copyQuestion(question: string) {
-  await navigator.clipboard.writeText(question)
-}
+const { copy: copyQuestion, copied, message: copyMessage, severity: copySeverity, dismiss: dismissCopy } = useClipboard()
 </script>
 
 <template>
@@ -146,11 +143,7 @@ async function copyQuestion(question: string) {
       <div class="workspace-assistance">
         <section class="panel" aria-labelledby="conversation-heading">
           <h2 id="conversation-heading">Conversation</h2>
-          <div v-if="provisionalAnswer" class="turn" role="status">
-            <strong>Assistant (generating; citations not yet validated):</strong>
-            <p>{{ provisionalAnswer }}</p>
-          </div>
-          <div v-for="turn in run.conversation" :key="turn.question" class="turn">
+          <div v-for="(turn, index) in run.conversation" :key="index" class="turn">
             <p><strong>You:</strong> {{ turn.question }}</p>
             <strong>Assistant:</strong>
             <small v-if="turn.provider && turn.provider !== 'not_configured'">
@@ -158,19 +151,20 @@ async function copyQuestion(question: string) {
             </small>
             <ResearchText :text="turn.answer" citations />
           </div>
+          <div v-if="provisionalAnswer" class="turn" role="status">
+            <strong>Assistant (generating; citations not yet validated):</strong>
+            <p>{{ provisionalAnswer }}</p>
+          </div>
           <form @submit.prevent="sendQuestion">
             <label for="research-question">Ask about the evidence</label>
             <p id="research-question-hint" class="question-hint">
-              Try “What does this company do?”
-              <IconButton :icon="Copy" label="Copy sample question: What does this company do?" plain hide-tooltip @click="copyQuestion('What does this company do?')" />
-              or “What recent developments are mentioned?”
-              <IconButton :icon="Copy" label="Copy sample question: What recent developments are mentioned?" plain hide-tooltip @click="copyQuestion('What recent developments are mentioned?')" />.
+              Try “What does this company do?”<IconButton :icon="Copy" :label="copied ? 'Copied' : 'Copy sample question: What does this company do?'" :tooltip="copied ? 'Copied' : 'Copy sample question'" plain inline @click="copyQuestion('What does this company do?')" />
+              or “What recent developments are mentioned?”.<IconButton :icon="Copy" :label="copied ? 'Copied' : 'Copy sample question: What recent developments are mentioned?'" :tooltip="copied ? 'Copied' : 'Copy sample question'" plain inline @click="copyQuestion('What recent developments are mentioned?')" />
               Your question, recent conversation, and approved source excerpts are sent to the selected provider.
               Cloudflare Workers AI is tried first when configured, with OpenRouter as a rate-limit backup.
               Ollama never falls back to cloud. The configured server must be trusted.
               Candidate profile data is not included.
             </p>
-            <p v-if="aiReady">AI setting: {{ answerProvider === 'ollama' ? `Ollama / ${answerModel}` : 'Cloud' }}. <a href="/account#ai-provider">Change in Settings</a>.</p>
             <p v-if="!aiReady && answerModelsLoading" role="status">Loading AI settings…</p>
             <p v-if="settingsError" role="alert">{{ settingsError }} <IconButton :icon="RotateCw" label="Retry AI settings" plain :disabled="answerModelsLoading" @click="loadSettings" /></p>
             <label class="cloud-consent">
@@ -188,6 +182,9 @@ async function copyQuestion(question: string) {
               action="ask"
               @submit="sendQuestion"
             >
+              <template #notes>
+                <span v-if="aiReady">AI setting: {{ answerProvider === 'ollama' ? `Ollama / ${answerModel}` : 'Cloud' }}. <a href="/account#ai-provider">Change in Settings</a>.</span>
+              </template>
               <template #action>
                 <IconButton :icon="Send" label="Ask about the evidence" type="submit" plain :disabled="chatLoading || !aiReady || answerModelsLoading || !canChat || !cloudAnswerConsent || !question.trim() || (answerProvider === 'ollama' && !answerModel)" />
               </template>
@@ -231,14 +228,6 @@ async function copyQuestion(question: string) {
                 :disabled="draftLoading || !canDraft"
                 @click="requestDraft"
               />
-              <IconButton
-                v-if="run.draft"
-                :icon="Copy"
-                label="Copy preview"
-                plain
-                :disabled="!copyText"
-                @click="copyDraft"
-              />
             </div>
             <small class="draft-consent-hint">
               Only the checked reviewed fields and approved company evidence will be sent to the selected provider. Ollama never falls back to cloud; use a trusted server and locally served model.
@@ -248,7 +237,10 @@ async function copyQuestion(question: string) {
           <p v-if="generatingDraft" role="status" class="draft-status">
             Generating cover-letter preview…
           </p>
-          <p v-if="run.draft">Generated by {{ run.draft.provider }} / {{ run.draft.model }}.</p>
+          <div v-if="provisionalDraft" class="provisional-draft">
+            <p class="draft-status">Provisional cover letter — awaiting validation.</p>
+            <p class="streamed-text">{{ provisionalDraft }}</p>
+          </div>
           <textarea
             v-if="run.draft"
             v-model="draftText"
@@ -257,6 +249,11 @@ async function copyQuestion(question: string) {
             aria-label="Editable cover-letter preview"
             :readonly="draftLoading"
           />
+          <div v-if="run.draft" class="draft-preview-actions">
+            <small>Generated by {{ run.draft.provider }} / {{ run.draft.model }}.</small>
+            <IconButton :icon="Copy" :label="copied ? 'Copied' : 'Copy preview'" align="end" plain
+              :disabled="draftLoading || !copyText" @click="copyQuestion(copyText)" />
+          </div>
           <form v-if="run.draft" class="draft-edit" @submit.prevent="editDraft">
             <label for="draft-instruction">Instruct the assistant</label>
             <AssistantInput
@@ -278,6 +275,7 @@ async function copyQuestion(question: string) {
             <p v-if="editingDraft" role="status" class="draft-edit-status">Applying instruction…</p>
           </form>
         </section>
+        <StatusToast :message="copyMessage" :severity="copySeverity" @dismiss="dismissCopy" />
       </div>
     </div>
 
@@ -335,6 +333,8 @@ async function copyQuestion(question: string) {
 form { display: grid; gap: .5rem; }
 textarea { box-sizing: border-box; width: 100%; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: .3rem; padding: .5rem; resize: vertical; }
 .draft-text { margin-block: .75rem; }
+.draft-preview-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem; }
+.draft-preview-actions small { min-width: 0; color: var(--muted); }
 .draft-edit {
   display: grid;
   gap: .5rem;
@@ -345,6 +345,7 @@ textarea { box-sizing: border-box; width: 100%; font: inherit; color: var(--text
 .draft-edit small { color: var(--muted); line-height: 1.4; }
 .draft-edit-status { color: var(--muted); font-size: .82rem; margin: .15rem 0 0; }
 .draft-status { color: var(--muted); }
+.streamed-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-consent {
   border-top: 1px solid var(--border);
   margin-top: 1rem;
@@ -353,7 +354,7 @@ textarea { box-sizing: border-box; width: 100%; font: inherit; color: var(--text
 .draft-consent h3 { font-size: .9rem; margin: 0 0 .5rem; }
 .draft-consent-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 0 .35rem;
 }

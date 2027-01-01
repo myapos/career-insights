@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   type?: 'button' | 'submit'
   href?: string
   plain?: boolean
+  inline?: boolean
   tapTooltip?: boolean
 }>(), { align: 'start', type: 'button' })
 
@@ -27,7 +28,7 @@ const { tooltipOpen, dismissed, toggleTooltip, dismissTooltip, closeOnBlur } =
       :is="href ? 'a' : 'button'"
       v-bind="$attrs"
       class="icon-button"
-      :class="{ plain }"
+      :class="{ plain, inline }"
       :href="href"
       :type="href ? undefined : type"
       :aria-label="label"
@@ -65,6 +66,11 @@ const { tooltipOpen, dismissed, toggleTooltip, dismissTooltip, closeOnBlur } =
   border: none;
   color: var(--accent);
   background: transparent;
+}
+.icon-button.inline {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
 }
 .icon-button.delete-action { color: var(--error-icon); }
 .icon-button.job-link {

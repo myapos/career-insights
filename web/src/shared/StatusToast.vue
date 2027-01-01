@@ -30,7 +30,7 @@ defineEmits<{ dismiss: [] }>()
 <style scoped>
 .toast {
   position: fixed;
-  z-index: 5;
+  z-index: 100;
   inset-block-start: 1rem;
   inset-inline-end: 1rem;
   display: flex;

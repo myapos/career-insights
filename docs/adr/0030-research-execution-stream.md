@@ -25,3 +25,14 @@ publish a completed answer. Streaming is scoped to the existing approved,
 idempotent generation operation; after a browser disconnect the operation may
 finish in the background so a replay can return the completed result or report
 an uncertain outcome. No answer chunks are added to observations or logs.
+
+## Cover-letter extension (2027-01-01)
+
+Cover-letter generation and edits use the same provisional-text boundary over
+an approved, session-authorized, CSRF-protected POST stream. Profile selection,
+provider approval, idempotency, and final draft validation are unchanged.
+Partial text is separate from the editable preview and cannot be copied as a
+completed draft. Failure discards partial text and preserves the previous
+preview and unsent instruction. A completed draft replaces it only after
+validation. Leaving the view closes the browser stream; the approved operation
+may finish server-side so replay retains its existing semantics.
